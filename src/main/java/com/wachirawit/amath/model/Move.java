@@ -3,16 +3,15 @@ package com.wachirawit.amath.model;
 import java.util.List;
 
 public class Move {
-
     public static class TilePlacement {
         public int row;
         public int col;
-        public int value;
+        public Tile tile;
 
-        public TilePlacement(int row, int col, int value) {
+        public TilePlacement(int row, int col, Tile tile) {
             this.row = row;
             this.col = col;
-            this.value = value;
+            this.tile = tile;
         }
     }
 
