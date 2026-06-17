@@ -90,6 +90,20 @@ public class Board {
         layout[14][11] = CellType.DOUBLE_PIECE;
     }
 
+    public Board copy() {
+        Board newBoard = new Board();
+        for (int r = 0; r < 15 ; r++){
+            for (int c = 0; c < 15; c++) {
+                if (this.grid[r][c] != null) {
+                    newBoard.placeTile(r,c,this.grid[r][c]);
+                }
+            }
+        }
+        return newBoard;
+    }
+    public void placeTile(int row, int col, Tile tile){
+        this.grid[row][col] = tile;
+    }
     public CellType getCellType(int r, int c) {
         return layout[r][c];
     }
