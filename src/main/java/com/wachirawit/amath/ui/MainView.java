@@ -1,8 +1,9 @@
 package com.wachirawit.amath.ui;
 
-import com.wachirawit.amath.model.Board;
+import com.wachirawit.amath.engine.ScoreCalculator;
 import com.wachirawit.amath.model.CellType;
 import com.wachirawit.amath.model.Tile;
+import com.wachirawit.amath.model.TilePool;
 import javafx.application.Application;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -26,55 +27,30 @@ import javafx.scene.text.FontWeight;
 import javafx.scene.Cursor;
 import javafx.stage.Stage;
 
-import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 public class MainView extends Application {
 
-    private Board board;
-    private List<Tile> rack;
+    // เชื่อมต่อกับตัวควบคุมเกม (Controller)
+    private GameController controller;
 
     // UI Components
+    private BorderPane root;
     private GridPane gridPane;
     private HBox rackBox;
 
-    // สถานะการเลือกเบี้ย (State Management)
+    // สถานะการเลือกเบี้ยบนหน้าจอ
     private Integer selectedRackIndex = null;
     private Integer selectedBoardRow = null;
     private Integer selectedBoardCol = null;
 
-    private List<PlacementRecord> currentTurnPlacements = new ArrayList<>();
-
-    private static class PlacementRecord {
-        int row, col;
-        Tile tile;
-        PlacementRecord(int row, int col, Tile tile) {
-            this.row = row;
-            this.col = col;
-            this.tile = tile;
-        }
-    }
-
     @Override
     public void start(Stage primaryStage) {
-        board = new Board();
+        // สร้าง Controller เพื่อให้ระบบสุ่มเบี้ย จัดบอร์ด และเตรียมผู้เล่น
+        controller = new GameController();
 
-
-        //  จำลองเบี้ยในมือผู้เล่น
-        rack = new ArrayList<>(Arrays.asList(
-                new Tile(Tile.Type.NUMBER, "1", 1),
-                new Tile(Tile.Type.NUMBER, "2", 1),
-                new Tile(Tile.Type.OPERATOR, "x", 2),
-                new Tile(Tile.Type.NUMBER, "3", 1),
-                new Tile(Tile.Type.EQUALS, "=", 1),
-                new Tile(Tile.Type.NUMBER, "6", 2),
-                new Tile(Tile.Type.NUMBER, "7", 2),
-                new Tile(Tile.Type.NUMBER, "8", 2)
-        ));
-
-        //  จัด Layout หน้าจอ (กลับมาใช้สไตล์สว่าง Minimalist)
-        BorderPane root = new BorderPane();
+        // จัด Layout หน้าจอ
+        root = new BorderPane();
         root.setStyle("-fx-background-color: #F8FAFC;");
 
         gridPane = new GridPane();
@@ -90,11 +66,9 @@ public class MainView extends Application {
 
         root.setCenter(scrollPane);
         root.setBottom(createBottomPanel());
-        root.setRight(createRightPanel()); // โครงสร้างฝั่งขวาที่ปรับสีใหม่แล้ว
 
         refreshUI();
 
-        // ขยายหน้าจอให้กว้างขึ้นเพื่อรองรับแผงขวา
         Scene scene = new Scene(root, 1100, 850);
         primaryStage.setTitle("A-Math: Minimalist Edition");
         primaryStage.setScene(scene);
@@ -104,6 +78,8 @@ public class MainView extends Application {
     private void refreshUI() {
         refreshBoardUI();
         refreshRackUI();
+        // อัปเดตแผงข้อมูลด้านขวาเสมอ (เพื่อให้เลขเบี้ยคงเหลือ/คะแนนอัปเดต)
+        root.setRight(createRightPanel());
     }
 
     // --- ส่วนการจัดการกระดาน ---
@@ -113,10 +89,10 @@ public class MainView extends Application {
             for (int c = 0; c < 15; c++) {
                 final int row = r;
                 final int col = c;
-                CellType type = board.getCellType(r, c);
-                Tile tile = board.getTileAt(r, c);
+                CellType type = controller.getBoard().getCellType(r, c);
+                Tile tile = controller.getBoard().getTileAt(r, c);
 
-                boolean isPlacedThisTurn = isTilePlacedThisTurn(row, col);
+                boolean isPlacedThisTurn = controller.isTilePlacedThisTurn(row, col);
                 boolean isSelectedOnBoard = (selectedBoardRow != null && selectedBoardRow == row && selectedBoardCol != null && selectedBoardCol == col);
 
                 StackPane cell = createCellUI(type, tile, false, isPlacedThisTurn, isSelectedOnBoard);
@@ -124,9 +100,11 @@ public class MainView extends Application {
                 cell.setOnMouseClicked(e -> {
                     if (tile == null) {
                         if (selectedRackIndex != null) {
-                            placeTileFromRack(row, col, selectedRackIndex);
+                            controller.placeTileFromRack(row, col, selectedRackIndex);
+                            clearSelection();
                         } else if (selectedBoardRow != null && selectedBoardCol != null) {
-                            movePlacedTile(selectedBoardRow, selectedBoardCol, row, col);
+                            controller.movePlacedTile(selectedBoardRow, selectedBoardCol, row, col);
+                            clearSelection();
                         }
                     } else if (isPlacedThisTurn) {
                         if (isSelectedOnBoard) {
@@ -136,8 +114,8 @@ public class MainView extends Application {
                             selectedBoardCol = col;
                             selectedRackIndex = null;
                         }
-                        refreshUI();
                     }
+                    refreshUI();
                 });
 
                 cell.setOnDragOver(e -> {
@@ -151,7 +129,9 @@ public class MainView extends Application {
                     Dragboard db = e.getDragboard();
                     if (db.hasString() && db.getString().startsWith("RACK:")) {
                         int rackIdx = Integer.parseInt(db.getString().split(":")[1]);
-                        placeTileFromRack(row, col, rackIdx);
+                        controller.placeTileFromRack(row, col, rackIdx);
+                        clearSelection();
+                        refreshUI();
                         e.setDropCompleted(true);
                     }
                     e.consume();
@@ -165,6 +145,8 @@ public class MainView extends Application {
     // --- ส่วนการจัดการ Rack (เบี้ยในมือ) ---
     private void refreshRackUI() {
         rackBox.getChildren().clear();
+        List<Tile> rack = controller.getPlayer().getRack();
+
         for (int i = 0; i < rack.size(); i++) {
             final int index = i;
             Tile tile = rack.get(i);
@@ -174,12 +156,14 @@ public class MainView extends Application {
 
             tileUI.setOnMouseClicked(e -> {
                 if (selectedBoardRow != null && selectedBoardCol != null) {
-                    pullTileBackToRack(selectedBoardRow, selectedBoardCol);
+                    controller.pullTileBackToRack(selectedBoardRow, selectedBoardCol);
+                    clearSelection();
                 } else if (selectedRackIndex != null) {
                     if (selectedRackIndex == index) {
                         clearSelection();
                     } else {
-                        insertTileInRack(selectedRackIndex, index);
+                        controller.insertTileInRack(selectedRackIndex, index);
+                        clearSelection();
                     }
                 } else {
                     selectedRackIndex = index;
@@ -209,12 +193,9 @@ public class MainView extends Application {
                 Dragboard db = e.getDragboard();
                 if (db.hasString() && db.getString().startsWith("RACK:")) {
                     int fromIdx = Integer.parseInt(db.getString().split(":")[1]);
-                    Tile fromTile = rack.get(fromIdx);
-                    Tile toTile = rack.get(index);
-                    rack.set(index, fromTile);
-                    rack.set(fromIdx, toTile);
+                    controller.insertTileInRack(fromIdx, index);
                     clearSelection();
-                    refreshRackUI();
+                    refreshUI();
                     e.setDropCompleted(true);
                 }
                 e.consume();
@@ -236,14 +217,14 @@ public class MainView extends Application {
 
         rackBox = new HBox(8);
         rackBox.setAlignment(Pos.CENTER);
-        // คืนสีกลับเป็นสีเทาออริจินัลของคุณ
         rackBox.setStyle("-fx-background-color: #D6D3D1; -fx-padding: 15; -fx-background-radius: 10;");
         rackBox.setMinHeight(65);
         rackBox.setMaxWidth(600);
 
         rackBox.setOnMouseClicked(e -> {
             if (selectedBoardRow != null && selectedBoardCol != null) {
-                pullTileBackToRack(selectedBoardRow, selectedBoardCol);
+                controller.pullTileBackToRack(selectedBoardRow, selectedBoardCol);
+                clearSelection();
                 refreshUI();
             }
         });
@@ -252,26 +233,26 @@ public class MainView extends Application {
         return bottomPanel;
     }
 
-    // --- แผงควบคุมด้านขวา (Right Panel) โทนสว่าง ---
+    // --- แผงควบคุมด้านขวา (Right Panel) ---
     private VBox createRightPanel() {
         VBox rightPanel = new VBox(20);
         rightPanel.setPadding(new Insets(20));
         rightPanel.setPrefWidth(340);
-        rightPanel.setStyle("-fx-background-color: #F8FAFC; -fx-border-color: #E2E8F0; -fx-border-width: 0 0 0 1;"); // เพิ่มเส้นคั่นบางๆ ทางซ้าย
+        rightPanel.setStyle("-fx-background-color: #F8FAFC; -fx-border-color: #E2E8F0; -fx-border-width: 0 0 0 1;");
 
-        // 1. Score Board
+        // 1. Score Board (ดึงค่าจาก Controller)
         VBox scoreBoard = new VBox(12);
-        HBox botBox = createScoreRow("BO", "Bot ", "0", false);
-        HBox playerBox = createScoreRow("PL", "Player", "0", true);
+        HBox botBox = createScoreRow("BO", controller.getBot().getName(), String.valueOf(controller.getBot().getScore()), false);
+        HBox playerBox = createScoreRow("PL", controller.getPlayer().getName(), String.valueOf(controller.getPlayer().getScore()), true);
         scoreBoard.getChildren().addAll(botBox, playerBox);
 
         HBox systemBtnBox = new HBox(10);
         systemBtnBox.setAlignment(Pos.CENTER);
-        Button btnExit = createStyledButton("ออกจากเกม", "#CBD5E1", "#334155", 12); // ปุ่มสีเทาอ่อน ตัวหนังสือเทาเข้ม
+        Button btnExit = createStyledButton("ออกจากเกม", "#CBD5E1", "#334155", 12);
         Button btnReset = createStyledButton("เริ่มเกมใหม่", "#38BDF8", "#FFFFFF", 12);
         systemBtnBox.getChildren().addAll(btnExit, btnReset);
 
-        // 2. Game Status
+        // 2. Game Status (ดึงจำนวนเบี้ยจาก Controller)
         VBox statusBox = new VBox(8);
         statusBox.setPadding(new Insets(15));
         statusBox.setStyle("-fx-background-color: #FFFFFF; -fx-background-radius: 10; -fx-border-color: #E2E8F0; -fx-border-radius: 10;");
@@ -280,7 +261,7 @@ public class MainView extends Application {
         lblTitle.setFont(Font.font("Segoe UI", FontWeight.BOLD, 14));
         lblTitle.setTextFill(Color.valueOf("#0F172A"));
 
-        Label lblDetail = new Label("ตาปัจจุบัน: คุณ  ระดับ Bot: ระดับ 3 (Hard)\nถุงเบี้ยคงเหลือ: 84");
+        Label lblDetail = new Label("ตาปัจจุบัน: คุณ  ระดับ Bot: ระดับ 3 (Hard)\nถุงเบี้ยคงเหลือ: " + controller.getRemainingTilesCount());
         lblDetail.setFont(Font.font("Segoe UI", FontWeight.NORMAL, 12));
         lblDetail.setTextFill(Color.valueOf("#64748B"));
 
@@ -305,12 +286,41 @@ public class MainView extends Application {
         Button btnShuffle = createStyledButton("⇋ สับเรียง", "#94A3B8", "#FFFFFF", 12);
         Button btnRecall = createStyledButton("↓ ดึงกลับ", "#EF4444", "#FFFFFF", 12);
 
-        btnRecall.setOnAction(e -> recallAllTiles());
+        btnRecall.setOnAction(e -> {
+            controller.recallAllTiles();
+            clearSelection();
+            refreshUI();
+        });
 
         subActionBtnBox.getChildren().addAll(btnSwap, btnShuffle, btnRecall);
 
         Button btnSubmit = createStyledButton("✓ ยืนยันสมการ (Submit)", "#22C55E", "#FFFFFF", 14);
         btnSubmit.setMaxWidth(Double.MAX_VALUE);
+
+        // เพิ่ม Action ให้ปุ่ม Submit เพื่อเรียก Validator เช็กสมการ
+        btnSubmit.setOnAction(e -> {
+            if (controller.isCurrentMoveValid()) {
+                // 1. คำนวณคะแนนจากการวางเบี้ยในเทิร์นนี้
+                int turnScore = ScoreCalculator.calculateScore(controller.getCurrentTurnPlacements(), controller.getBoard());
+
+                // 2. บวกคะแนนให้ผู้เล่น
+                controller.getPlayer().addScore(turnScore);
+
+                // 3. จบเทิร์น: เคลียร์ List เบี้ยที่วางชั่วคราวทิ้ง (ล็อคกระดาน)
+                controller.getCurrentTurnPlacements().clear();
+
+                // 4. จั่วเบี้ยใหม่ให้เต็ม (ถ้าเบี้ยในถุงยังมี)
+                controller.getPlayer().drawTiles(controller.getTilePool()); // ตรงนี้คุณอาจต้องใช้ TilePool ตัวเดิมจาก Controller
+
+                // 5. อัปเดตหน้าจอ
+                System.out.println("✅ สมการถูกต้อง! ได้รับ " + turnScore + " คะแนน");
+                clearSelection();
+                refreshUI();
+            } else {
+                // ทำ Alert หรือ Label โชว์บอกผู้เล่นว่า "สมการไม่ถูกต้อง"
+                System.out.println("❌ สมการผิดพลาด!");
+            }
+        });
 
         actionBox.getChildren().addAll(lblActionTitle, btnBigPass, subActionBtnBox, btnSubmit);
 
@@ -354,81 +364,12 @@ public class MainView extends Application {
         return row;
     }
 
-    // --- Core Game Logic ---
-    private void placeTileFromRack(int row, int col, int rackIdx) {
-        if (rackIdx < 0 || rackIdx >= rack.size()) return;
-        Tile tileToPlace = rack.get(rackIdx);
-        board.placeTile(row, col, tileToPlace);
-        currentTurnPlacements.add(new PlacementRecord(row, col, tileToPlace));
-        rack.remove(rackIdx);
-        clearSelection();
-        refreshUI();
-    }
-
-    private void movePlacedTile(int fromRow, int fromCol, int toRow, int toCol) {
-        for (PlacementRecord record : currentTurnPlacements) {
-            if (record.row == fromRow && record.col == fromCol) {
-                Tile tile = board.getTileAt(fromRow, fromCol);
-                board.placeTile(fromRow, fromCol, null);
-                board.placeTile(toRow, toCol, tile);
-
-                record.row = toRow;
-                record.col = toCol;
-                break;
-            }
-        }
-        clearSelection();
-        refreshUI();
-    }
-
-    private void insertTileInRack(int fromIdx, int toIdx) {
-        Tile movingTile = rack.remove(fromIdx);
-        rack.add(toIdx, movingTile);
-        clearSelection();
-    }
-
-    private void pullTileBackToRack(int row, int col) {
-        PlacementRecord toRemove = null;
-        for (PlacementRecord record : currentTurnPlacements) {
-            if (record.row == row && record.col == col) {
-                toRemove = record;
-                break;
-            }
-        }
-        if (toRemove != null) {
-            board.placeTile(row, col, null);
-            rack.add(toRemove.tile);
-            currentTurnPlacements.remove(toRemove);
-        }
-        clearSelection();
-    }
-
-    private void recallAllTiles() {
-        for (PlacementRecord record : currentTurnPlacements) {
-            board.placeTile(record.row, record.col, null);
-            rack.add(record.tile);
-        }
-        currentTurnPlacements.clear();
-        clearSelection();
-        refreshUI();
-    }
-
-    private boolean isTilePlacedThisTurn(int row, int col) {
-        for (PlacementRecord record : currentTurnPlacements) {
-            if (record.row == row && record.col == col) return true;
-        }
-        return false;
-    }
-
     private void clearSelection() {
         selectedRackIndex = null;
         selectedBoardRow = null;
         selectedBoardCol = null;
     }
 
-    // --- การวาดและตกแต่งสไตล์ UI ---
-
-    // แบบกำหนดสีพื้นหลังและสีตัวอักษรได้
     private Button createStyledButton(String text, String bgColorHex, String textColorHex, int fontSize) {
         Button btn = new Button(text);
         btn.setFont(Font.font("Segoe UI", FontWeight.BOLD, fontSize));
@@ -440,13 +381,12 @@ public class MainView extends Application {
         return btn;
     }
 
-    // คืนค่าการสร้างเบี้ยเป็นสไตล์ดั้งเดิมของคุณทั้งหมด
     private StackPane createCellUI(CellType type, Tile tile, boolean isSelectedInRack, boolean isNewlyPlaced, boolean isSelectedOnBoard) {
         StackPane cell = new StackPane();
         cell.setPrefSize(38, 38);
 
         if (tile != null) {
-            String borderColor = "#CA8A04"; // ขอบทองปกติ
+            String borderColor = "#CA8A04";
             String borderWidth = "2";
 
             if (isSelectedInRack) {
