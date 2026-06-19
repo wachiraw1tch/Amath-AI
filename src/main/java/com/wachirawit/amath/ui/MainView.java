@@ -356,26 +356,24 @@ public class MainView extends Application {
                 String face = tile.getFaceValue();
 
                 // ตรวจสอบว่าเป็นเบี้ยพิเศษหรือไม่
-                if (face.equals("+/-") || face.equals("x/÷") || face.equals("×/÷") || face.equalsIgnoreCase("BLANK") || face.isEmpty()) {
+                if (face.equals("+/-") || face.equals("x/÷") || face.equals("×/÷") || face.isEmpty()) {
                     List<String> choices = new ArrayList<>();
 
                     if (face.equals("+/-")) {
                         choices.add("+"); choices.add("-");
                     } else if (face.equals("x/÷") || face.equals("×/÷")) {
-                        choices.add("x"); // <--- ใช้ตัวเอ็กซ์ภาษาอังกฤษ
+                        choices.add("x");
                         choices.add("÷");
-                    } else { // กรณีเป็น Blank
-                        for (int i = 0; i <= 9; i++) choices.add(String.valueOf(i));
-                        choices.addAll(List.of("+", "-", "x", "÷", "=")); // <--- ใช้ตัวเอ็กซ์ภาษาอังกฤษ
+                    } else { // กรณีเป็น Blank (หน้าเบี้ยว่างเปล่า)
+                        for (int i = 0; i <= 20; i++) choices.add(String.valueOf(i)); // ให้เลือกได้ตั้งแต่ 0-20
+                        choices.addAll(List.of("+", "-", "x", "÷", "=")); // ใส่เครื่องหมายคณิตศาสตร์
                     }
 
-                    // สร้างป๊อปอัปให้ผู้เล่นเลือก
                     javafx.scene.control.ChoiceDialog<String> dialog = new javafx.scene.control.ChoiceDialog<>(choices.get(0), choices);
                     dialog.setTitle("เลือกค่าของเบี้ยพิเศษ");
-                    dialog.setHeaderText("คุณกำลังยืนยันสมการที่มีเบี้ย: " + face);
+                    dialog.setHeaderText("คุณกำลังยืนยันสมการที่มีเบี้ยพิเศษ");
                     dialog.setContentText("ต้องการให้เบี้ยนี้แทนเครื่องหมายหรือตัวเลขใด:");
 
-                    // โชว์หน้าต่างรอให้ผู้เล่นตัดสินใจ หากผู้เล่นกดตกลง จะเซ็ตค่าลงไปในเบี้ยนั้น
                     dialog.showAndWait().ifPresent(choice -> {
                         tile.setChosenValue(choice);
                     });

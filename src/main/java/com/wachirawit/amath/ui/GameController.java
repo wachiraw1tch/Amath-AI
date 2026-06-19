@@ -1,8 +1,9 @@
 package com.wachirawit.amath.ui;
 
 import com.wachirawit.amath.ai.BaseBot;
-import com.wachirawit.amath.ai.RandomBot;
+import com.wachirawit.amath.ai.SmartBot;
 import com.wachirawit.amath.engine.EquationValidator;
+import com.wachirawit.amath.engine.ScoreCalculator;
 import com.wachirawit.amath.model.Board;
 import com.wachirawit.amath.model.Player;
 import com.wachirawit.amath.model.Tile;
@@ -19,9 +20,7 @@ public class GameController {
     private Player player;
     private Player bot;
 
-    // เพิ่มตัวแปรสำหรับเช็กตาเดิน (true = ตาผู้เล่น, false = ตาบอท)
     private boolean isPlayerTurn;
-
     private List<PlacementRecord> currentTurnPlacements;
 
     public static class PlacementRecord {
@@ -38,71 +37,66 @@ public class GameController {
     public GameController() {
         this.board = new Board();
         this.tilePool = new TilePool();
+        this.player = new Player("Player 1");
+        this.bot = new Player("Bot");
+        this.isPlayerTurn = true;
         this.currentTurnPlacements = new ArrayList<>();
 
-        this.player = new Player("Player");
-        this.bot = new Player("Bot");
+        this.botBrain = new SmartBot("Bot");
 
-        this.botBrain = new RandomBot("Bot");
-
-        // ให้ผู้เล่นเป็นคนเริ่มก่อนเสมอเมื่อเริ่มเกม
-        this.isPlayerTurn = true;
-
-        this.player.drawTiles(tilePool);
-        this.bot.drawTiles(tilePool);
+        player.drawTiles(tilePool);
+        bot.drawTiles(tilePool);
     }
 
-
-    // --- เพิ่ม Getters/Setters สำหรับระบบ Turn ---
+    public Board getBoard() { return board; }
+    public TilePool getTilePool() { return tilePool; }
+    public Player getPlayer() { return player; }
+    public Player getBot() { return bot; }
     public boolean isPlayerTurn() { return isPlayerTurn; }
+    public List<PlacementRecord> getCurrentTurnPlacements() { return currentTurnPlacements; }
+    public int getRemainingTilesCount() { return tilePool.getRemainingCount(); }
 
     public void switchTurn() {
         this.isPlayerTurn = !this.isPlayerTurn;
     }
 
-    public TilePool getTilePool() { return tilePool; }
-    public Board getBoard() { return board; }
-    public Player getPlayer() { return player; }
-    public Player getBot() { return bot; }
-    public int getRemainingTilesCount() { return tilePool.getRemainingCount(); }
-    public List<PlacementRecord> getCurrentTurnPlacements() { return currentTurnPlacements; }
-
-    // --- Core Game Logic ---
-
-    public void placeTileFromRack(int row, int col, int rackIdx) {
-        // ป้องกันไม่ให้วางเบี้ยถ้าไม่ใช่ตาของผู้เล่น
+    public void passTurn() {
         if (!isPlayerTurn) return;
+        recallAllTiles();
+        System.out.println("➔ " + player.getName() + " ขอผ่านตา (Pass)");
+        switchTurn();
+    }
+
+    public void placeTileFromRack(int row, int col, int rackIndex) {
+        if (!isPlayerTurn) return;
+        if (!board.isEmpty(row, col)) return;
 
         List<Tile> rack = player.getRack();
-        if (rackIdx < 0 || rackIdx >= rack.size()) return;
+        if (rackIndex < 0 || rackIndex >= rack.size()) return;
 
-        Tile tileToPlace = rack.get(rackIdx);
+        Tile tileToPlace = rack.remove(rackIndex);
         board.placeTile(row, col, tileToPlace);
         currentTurnPlacements.add(new PlacementRecord(row, col, tileToPlace));
-        rack.remove(rackIdx);
     }
 
     public void movePlacedTile(int fromRow, int fromCol, int toRow, int toCol) {
         if (!isPlayerTurn) return;
+        if (!board.isEmpty(toRow, toCol)) return;
 
+        PlacementRecord targetRecord = null;
         for (PlacementRecord record : currentTurnPlacements) {
             if (record.row == fromRow && record.col == fromCol) {
-                Tile tile = board.getTileAt(fromRow, fromCol);
-                board.placeTile(fromRow, fromCol, null);
-                board.placeTile(toRow, toCol, tile);
-
-                record.row = toRow;
-                record.col = toCol;
+                targetRecord = record;
                 break;
             }
         }
-    }
 
-    public void insertTileInRack(int fromIdx, int toIdx) {
-        if (!isPlayerTurn) return;
-        List<Tile> rack = player.getRack();
-        Tile movingTile = rack.remove(fromIdx);
-        rack.add(toIdx, movingTile);
+        if (targetRecord != null) {
+            board.placeTile(fromRow, fromCol, null);
+            board.placeTile(toRow, toCol, targetRecord.tile);
+            targetRecord.row = toRow;
+            targetRecord.col = toCol;
+        }
     }
 
     public void pullTileBackToRack(int row, int col) {
@@ -133,15 +127,18 @@ public class GameController {
         currentTurnPlacements.clear();
     }
 
+    public void insertTileInRack(int fromIndex, int toIndex) {
+        if (!isPlayerTurn) return;
+        List<Tile> rack = player.getRack();
+        if (fromIndex < 0 || fromIndex >= rack.size() || toIndex < 0 || toIndex >= rack.size()) return;
+
+        Tile tile = rack.remove(fromIndex);
+        rack.add(toIndex, tile);
+    }
+
     public void shufflePlayerRack() {
         if (!isPlayerTurn) return;
         Collections.shuffle(player.getRack());
-    }
-
-    public void passTurn() {
-        if (!isPlayerTurn) return;
-        recallAllTiles(); // ดึงเบี้ยคืนเข้ามือก่อนผ่าน
-        switchTurn();    // สลับตาเดิน
     }
 
     public boolean isTilePlacedThisTurn(int row, int col) {
@@ -151,7 +148,7 @@ public class GameController {
         return false;
     }
 
-    public boolean isCurrentMoveValid() {
+    public boolean validateCurrentTurn() {
         if (currentTurnPlacements.isEmpty()) return false;
         return EquationValidator.isValid(board);
     }
@@ -159,17 +156,58 @@ public class GameController {
     public void executeBotTurn() {
         System.out.println("🤖 " + bot.getName() + " กำลังคิด...");
 
-        // ให้สมองบอทจัดการวางเบี้ยเอง
-        botBrain.makeMove(board, bot.getRack());
+        if (botBrain instanceof SmartBot) {
+            SmartBot smartBot = (SmartBot) botBrain;
+            List<PlacementRecord> botPlacements = smartBot.makeSmartMove(board, bot.getRack());
 
-        // หลังจากบอทวางเสร็จ (หรือทำอะไรก็ตาม) ให้จั่วเบี้ยเพิ่มให้เต็ม
-        bot.drawTiles(tilePool);
+            if (!botPlacements.isEmpty()) {
+                int turnScore = ScoreCalculator.calculateScore(botPlacements, board);
+                bot.addScore(turnScore);
+                System.out.println("🤖 Bot วางสมการสำเร็จ! ได้รับ " + turnScore + " คะแนน");
+                bot.drawTiles(tilePool); // บอทจั่วเบี้ยเพิ่มหลังจากวางเสร็จ
+            } else {
+                // 🔥 ลอจิกใหม่: บอทหาที่ลงไม่ได้ ให้ขอเปลี่ยนเบี้ยแทน
+                if (tilePool.getRemainingCount() > 0) {
+                    System.out.println("🤖 Bot หาจุดลงไม่ได้ ตัดสินใจขอเปลี่ยนเบี้ยทั้งหมดในมือ (Swap)");
 
-        // สลับเทิร์นกลับมาที่ผู้เล่น
+                    List<Integer> toSwap = new ArrayList<>();
+                    for (int i = 0; i < bot.getRack().size(); i++) {
+                        toSwap.add(i);
+                    }
+                    swapTilesForBot(toSwap);
+                } else {
+                    System.out.println("🤖 Bot หาจุดลงไม่ได้และถุงเบี้ยหมด จึงขอผ่านตา (Pass)");
+                }
+            }
+        } else {
+            botBrain.makeMove(board, bot.getRack());
+            bot.drawTiles(tilePool);
+        }
+
         switchTurn();
     }
 
-    // ฟังก์ชันเช็กว่าเกมจบหรือยัง (ถุงเบี้ยหมด และมีคนเบี้ยในมือหมด)
+    // 🤖 เมธอดใหม่: สำหรับให้บอทสลับเบี้ยโดยเฉพาะ
+    public void swapTilesForBot(List<Integer> rackIndices) {
+        if (rackIndices.isEmpty()) return;
+
+        List<Tile> rack = bot.getRack();
+        List<Tile> tilesToReturn = new ArrayList<>();
+
+        rackIndices.sort(Collections.reverseOrder());
+        for (int index : rackIndices) {
+            if (index >= 0 && index < rack.size()) {
+                Tile t = rack.remove(index);
+                t.setChosenValue(null); // เคลียร์ค่าที่บอทอาจจะจำลองไว้
+                tilesToReturn.add(t);
+            }
+        }
+
+        bot.drawTiles(tilePool); // จั่วเบี้ยใหม่ให้เต็มมือ
+        tilePool.returnTiles(tilesToReturn); // เอาเบี้ยเก่าหย่อนกลับลงถุง
+        tilePool.shuffle(); // สับถุงเบี้ยกันการจั่วได้ตัวเดิม
+    }
+
     public boolean isGameOver() {
         return tilePool.isEmpty() && (player.getRack().isEmpty() || bot.getRack().isEmpty());
     }
@@ -177,27 +215,23 @@ public class GameController {
     public void swapTiles(List<Integer> rackIndices) {
         if (!isPlayerTurn || rackIndices.isEmpty()) return;
 
-        // 1. ดึงเบี้ยที่วางค้างบนกระดาน (ถ้ามี) กลับขึ้นมือก่อนทำการเปลี่ยน
         recallAllTiles();
 
         List<Tile> rack = player.getRack();
         List<Tile> tilesToReturn = new ArrayList<>();
 
-        // 2. ดึงเบี้ยที่จะเปลี่ยนออกจาก Rack
-        // (ต้องเรียง Index จากมากไปน้อย เพื่อเวลา remove() ลำดับจะได้ไม่เคลื่อน)
         rackIndices.sort(Collections.reverseOrder());
-        for (int idx : rackIndices) {
-            tilesToReturn.add(rack.remove(idx));
+        for (int index : rackIndices) {
+            if (index >= 0 && index < rack.size()) {
+                Tile t = rack.remove(index);
+                t.setChosenValue(null); // เคลียร์ค่าเบี้ยพิเศษ
+                tilesToReturn.add(t);
+            }
         }
 
-        // 3. เอาเบี้ยคืนใส่ถุง
-        tilePool.returnTiles(tilesToReturn);
-
-        // 4. จั่วเบี้ยใหม่ให้เต็มมือ
         player.drawTiles(tilePool);
-
-        // 5. สลับตาให้ Bot เล่น
+        tilePool.returnTiles(tilesToReturn);
+        tilePool.shuffle(); // สับถุงเบี้ยให้ผู้เล่นด้วย
         switchTurn();
     }
-
 }
