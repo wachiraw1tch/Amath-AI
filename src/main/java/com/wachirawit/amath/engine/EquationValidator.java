@@ -1,7 +1,7 @@
 package com.wachirawit.amath.engine;
 
 import com.wachirawit.amath.model.Board;
-import com.wachirawit.amath.model.Tile; // อย่าลืม Import คลาส Tile นะครับ
+import com.wachirawit.amath.model.Tile;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -16,40 +16,31 @@ public class EquationValidator {
         }
 
         try {
-            // คำนวณก้อนแรกสุด เพื่อตั้งเป็น "ค่าเป้าหมาย" (Target Value)
             double targetValue = evaluateExpression(parts[0]);
 
-            // วนลูปตรวจสอบก้อนที่เหลือทั้งหมด ว่ามีค่าเท่ากับ target มั้ย
             for (int i = 1; i < parts.length; i++) {
                 double currentValue = evaluateExpression(parts[i]);
 
-                //ถ้าเจอว่าก้อนไหนไม่เหมือนถือว่าสมการผิด
                 if (Math.abs(targetValue - currentValue) > 0.0001) {
                     return false;
                 }
             }
-            // ถ้าวนลูปจนจบแล้วไม่มีก้อนไหนผิดเลย แสดงว่าสมการถูกต้องทั้งหมด
             return true;
         } catch (Exception e) {
-            // ดักจับ Error กรณีสมการผิดฟอร์ม เช่น 8++2=10
             return false;
         }
     }
 
-    // 2. ฟังก์ชันคำนวณคณิตศาสตร์ (รองรับ PEMDAS แบบไม่มีวงเล็บ)
     public static double evaluateExpression(String expr) {
         List<Double> numbers = new ArrayList<>();
         List<Character> operators = new ArrayList<>();
 
-        // กรองเอาช่องว่างออกก่อน (ถ้ามี)
         expr = expr.replaceAll("\\s+", "");
 
-        // --- ขั้นตอน A: แยกตัวเลขและเครื่องหมายออกจากกัน ---
         StringBuilder currentNumber = new StringBuilder();
         for (int i = 0; i < expr.length(); i++) {
             char c = expr.charAt(i);
 
-            // ถ้าเป็นตัวเลข (หรือเครื่องหมายติดลบตัวแรกสุด)
             if (Character.isDigit(c) || (i == 0 && c == '-')) {
                 currentNumber.append(c);
             } else {
@@ -58,24 +49,22 @@ public class EquationValidator {
                 currentNumber = new StringBuilder();
             }
         }
-        numbers.add(Double.parseDouble(currentNumber.toString()));// เติมตัวเลขตัวสุดท้าย
+        numbers.add(Double.parseDouble(currentNumber.toString()));
 
-        // --- ขั้นตอน B: คำนวณรอบที่ 1 (คูณ 'x' และ หาร '÷') ---
         for (int i = 0; i < operators.size(); i++) {
             char op = operators.get(i);
-            // รองรับทั้ง x, *, ÷, / เผื่อไว้
             if (op == 'x' || op == '*' || op == '÷' || op == '/') {
                 double left = numbers.get(i);
                 double right = numbers.get(i + 1);
                 double result = (op == 'x' || op == '*') ? (left * right) : (left / right);
 
-                numbers.set(i, result); // เอาผลลัพธ์ไปทับตัวเลขตัวหน้า
-                numbers.remove(i + 1); // ลบตัวเลขตัวหลังออก
-                operators.remove(i);  // ลบเครื่องหมายนี้ออก
-                i--; // ถอย index กลับมา 1 สเต็ปเพราะของใน List หดลง
+                numbers.set(i, result);
+                numbers.remove(i + 1);
+                operators.remove(i);
+                i--;
             }
         }
-        // --- ขั้นตอน C: คำนวณรอบที่ 2 (บวก '+' และ ลบ '-') ---
+
         double finalResult = numbers.get(0);
         for (int i = 0; i < operators.size(); i++) {
             char op = operators.get(i);
@@ -89,28 +78,29 @@ public class EquationValidator {
         return finalResult;
     }
 
-    // --- ส่วนที่เพิ่มใหม่: ตรวจสอบกระดานทั้งใบ ---
     public static boolean isValid(Board board) {
         // 1. สแกนตรวจสอบแนวนอน (Rows)
         for (int r = 0; r < 15; r++) {
             StringBuilder currentEq = new StringBuilder();
+            int tileCount = 0; // 🔥 เปลี่ยนมานับจำนวนเบี้ยแทน
+
             for (int c = 0; c < 15; c++) {
                 if (!board.isEmpty(r, c)) {
                     Tile tile = board.getTileAt(r, c);
-                    // หมายเหตุ: สมมติว่าคลาส Tile ของคุณมีเมธอด getValue() ถ้าชื่ออื่นให้แก้ตรงนี้นะครับ
-                    currentEq.append(tile.getFaceValue());
+                    currentEq.append(tile.getEffectiveValue());
+                    tileCount++; // เพิ่มจำนวนเบี้ยที่วางติดกัน
                 } else {
-                    // ถ้าเจอช่องว่าง ให้ตรวจสอบสมการที่สะสมมา (ถ้ามีความยาว > 1)
-                    if (currentEq.length() > 1) {
+                    // ใช้ tileCount > 1 (ต้องมีเบี้ยเรียงกัน 2 ตัวขึ้นไป ถึงจะนับว่าเป็นสมการเส้นนึง)
+                    if (tileCount > 1) {
                         if (!currentEq.toString().contains("=") || !isValidEquation(currentEq.toString())) {
                             return false;
                         }
                     }
-                    currentEq.setLength(0); // รีเซ็ตเพื่อเตรียมเก็บก้อนต่อไป
+                    currentEq.setLength(0);
+                    tileCount = 0; // รีเซ็ตตัวนับ
                 }
             }
-            // ตรวจสอบก้อนสุดท้ายที่อาจจะติดขอบกระดานขวา
-            if (currentEq.length() > 1) {
+            if (tileCount > 1) {
                 if (!currentEq.toString().contains("=") || !isValidEquation(currentEq.toString())) {
                     return false;
                 }
@@ -120,29 +110,30 @@ public class EquationValidator {
         // 2. สแกนตรวจสอบแนวตั้ง (Columns)
         for (int c = 0; c < 15; c++) {
             StringBuilder currentEq = new StringBuilder();
+            int tileCount = 0; // 🔥 เปลี่ยนมานับจำนวนเบี้ยแทน
+
             for (int r = 0; r < 15; r++) {
                 if (!board.isEmpty(r, c)) {
                     Tile tile = board.getTileAt(r, c);
-                    currentEq.append(tile.getFaceValue());
+                    currentEq.append(tile.getEffectiveValue());
+                    tileCount++;
                 } else {
-                    // ถ้าเจอช่องว่าง ให้ตรวจสอบสมการที่สะสมมา
-                    if (currentEq.length() > 1) {
+                    if (tileCount > 1) {
                         if (!currentEq.toString().contains("=") || !isValidEquation(currentEq.toString())) {
                             return false;
                         }
                     }
-                    currentEq.setLength(0); // รีเซ็ต
+                    currentEq.setLength(0);
+                    tileCount = 0;
                 }
             }
-            // ตรวจสอบก้อนสุดท้ายที่อาจจะติดขอบกระดานล่าง
-            if (currentEq.length() > 1) {
+            if (tileCount > 1) {
                 if (!currentEq.toString().contains("=") || !isValidEquation(currentEq.toString())) {
                     return false;
                 }
             }
         }
 
-        // ถ้าสแกนผ่านทั้งกระดานแล้วไม่มีสมการไหนผิดเลย คืนค่า true
         return true;
     }
 }

@@ -101,19 +101,26 @@ public class Board {
         }
         return newBoard;
     }
+
     public void placeTile(int row, int col, Tile tile){
         this.grid[row][col] = tile;
     }
+
     public CellType getCellType(int r, int c) {
         return layout[r][c];
     }
 
+    // เมธอดสำหรับเช็กว่าช่องนั้นๆ ว่างหรือไม่
     public boolean isEmpty(int r, int c) {
         return grid[r][c] == null;
+    }
+
+    // เมธอดสำหรับเช็กว่า "กระดานว่างเปล่า (เป็นตาแรกของเกม)" หรือไม่
+    public boolean isEmpty() {
+        return grid[7][7] == null;
     }
 
     public Tile getTileAt(int r, int c) {
         return grid[r][c];
     }
-
 }

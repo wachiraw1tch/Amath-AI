@@ -24,25 +24,26 @@ public class BoardScanner {
     private static List<String> scanLine(Board board, int index, boolean isHorizontal) {
         List<String> found = new ArrayList<>();
         StringBuilder currentEquation = new StringBuilder();
+        int tileCount = 0; // 🔥 นับจำนวนเบี้ยแทนความยาว String เช่นกัน
 
         for (int i = 0; i<15; i++){
             int r = isHorizontal ? index : i;
             int c = isHorizontal ? i : index;
 
             if(!board.isEmpty(r,c)) {
-                // ดึงค่าหน้าเบี้ย (เช่น '8', '+', 'x', '=', '4')
                 currentEquation.append(board.getTileAt(r,c).getFaceValue());
+                tileCount++;
             }
             else {
-                // ถ้าเจอช่องว่าง ให้เช็กว่าที่ผ่านมาได้สมการไหม (ต้องยาวอย่างน้อย 3 ตัวถึงจะเป็นสมการ)
-                if(currentEquation.length() >= 3) {
+                // ต้องมีความยาวตั้งแต่ 3 เบี้ยขึ้นไป (เช่น 1=1) ถึงจะจับมาเป็น String
+                if(tileCount >= 3) {
                     found.add(currentEquation.toString());
                 }
                 currentEquation = new StringBuilder();
+                tileCount = 0;
             }
         }
-        // เก็บสมการตัวสุดท้ายถ้าจบแถวแล้ว
-        if (currentEquation.length() > 3) {
+        if (tileCount >= 3) {
             found.add(currentEquation.toString());
         }
         return found;

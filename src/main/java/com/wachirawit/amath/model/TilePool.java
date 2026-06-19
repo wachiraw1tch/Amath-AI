@@ -49,7 +49,7 @@ public class TilePool {
         addTiles(Tile.Type.EQUALS, "=", 1, 11);
 
         //Blank
-        addTiles(Tile.Type.BLANK, "BLANK", 0, 4);
+        addTiles(Tile.Type.BLANK, "", 0, 4);
     }
 
     private void addTiles(Tile.Type type, String faceValue, int score, int count){
@@ -71,5 +71,15 @@ public class TilePool {
 
     public int getRemainingCount() {
         return pool.size();
+    }
+
+    public boolean isEmpty() {
+        return getRemainingCount() == 0;
+
+    }
+
+    public void returnTiles(List<Tile> returnedTiles) {
+        pool.addAll(returnedTiles); // เปลี่ยนจาก tiles เป็น pool
+        java.util.Collections.shuffle(pool); // เปลี่ยนจาก tiles เป็น pool
     }
 }
