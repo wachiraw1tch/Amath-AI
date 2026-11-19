@@ -1,7 +1,6 @@
 package com.wachirawit.amath.ui;
 
 import com.wachirawit.amath.ai.BaseBot;
-import com.wachirawit.amath.ai.SmartBot;
 import com.wachirawit.amath.engine.EquationValidator;
 import com.wachirawit.amath.engine.ScoreCalculator;
 import com.wachirawit.amath.model.Board;
@@ -12,6 +11,7 @@ import com.wachirawit.amath.model.TilePool;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import com.wachirawit.amath.ai.HeuristicBot;
 
 public class GameController {
     private BaseBot botBrain;
@@ -42,7 +42,7 @@ public class GameController {
         this.isPlayerTurn = true;
         this.currentTurnPlacements = new ArrayList<>();
 
-        this.botBrain = new SmartBot("Bot");
+        this.botBrain = new HeuristicBot("Bot", 0.0);
 
         player.drawTiles(tilePool);
         bot.drawTiles(tilePool);
@@ -156,19 +156,19 @@ public class GameController {
     public void executeBotTurn() {
         System.out.println("🤖 " + bot.getName() + " กำลังคิด...");
 
-        if (botBrain instanceof SmartBot) {
-            SmartBot smartBot = (SmartBot) botBrain;
-            List<PlacementRecord> botPlacements = smartBot.makeSmartMove(board, bot.getRack());
+        if (botBrain instanceof HeuristicBot) {
+    HeuristicBot hBot = (HeuristicBot) botBrain;
+    List<PlacementRecord> botPlacements = hBot.makeHeuristicMove(board, bot.getRack());
 
             if (!botPlacements.isEmpty()) {
                 int turnScore = ScoreCalculator.calculateScore(botPlacements, board);
                 bot.addScore(turnScore);
-                System.out.println("🤖 Bot วางสมการสำเร็จ! ได้รับ " + turnScore + " คะแนน");
-                bot.drawTiles(tilePool); // บอทจั่วเบี้ยเพิ่มหลังจากวางเสร็จ
+                System.out.println("Bot วางสมการสำเร็จ! ได้รับ " + turnScore + " คะแนน");
+                bot.drawTiles(tilePool); 
             } else {
-                // 🔥 ลอจิกใหม่: บอทหาที่ลงไม่ได้ ให้ขอเปลี่ยนเบี้ยแทน
+                // If bot can not find place to play then exchange
                 if (tilePool.getRemainingCount() > 0) {
-                    System.out.println("🤖 Bot หาจุดลงไม่ได้ ตัดสินใจขอเปลี่ยนเบี้ยทั้งหมดในมือ (Swap)");
+                    System.out.println(" Bot หาจุดลงไม่ได้ ตัดสินใจขอเปลี่ยนเบี้ยทั้งหมดในมือ (Swap)");
 
                     List<Integer> toSwap = new ArrayList<>();
                     for (int i = 0; i < bot.getRack().size(); i++) {
@@ -176,7 +176,7 @@ public class GameController {
                     }
                     swapTilesForBot(toSwap);
                 } else {
-                    System.out.println("🤖 Bot หาจุดลงไม่ได้และถุงเบี้ยหมด จึงขอผ่านตา (Pass)");
+                    System.out.println(" Bot หาจุดลงไม่ได้และถุงเบี้ยหมด จึงขอผ่านตา (Pass)");
                 }
             }
         } else {
@@ -187,7 +187,7 @@ public class GameController {
         switchTurn();
     }
 
-    // 🤖 เมธอดใหม่: สำหรับให้บอทสลับเบี้ยโดยเฉพาะ
+    //  เมธอดใหม่: สำหรับให้บอทสลับเบี้ยโดยเฉพาะ
     public void swapTilesForBot(List<Integer> rackIndices) {
         if (rackIndices.isEmpty()) return;
 
