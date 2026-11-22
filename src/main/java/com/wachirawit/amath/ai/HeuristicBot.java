@@ -324,6 +324,19 @@ public class HeuristicBot extends BaseBot {
              int cmp = Double.compare(b.equity, a.equity);
              return (cmp != 0) ? cmp : Integer.compare(b.rawScore, a.rawScore);
          });
+
+         // ลองสลับตำแหน่งเบี้ยแบบสลับที่ได้ (เช่น 13x4 -> 4x13) เพื่อดันเลขหนักทับ 2P/3P และเช็กแต้มจริง
+         optimizeTopCandidateMoves(board, rack, allValidMoves, tilesInBag);
+         allValidMoves.sort((a, b) -> {
+             int cmp = Double.compare(b.equity, a.equity);
+             return (cmp != 0) ? cmp : Integer.compare(b.rawScore, a.rawScore);
+         });
+         for (CandidateMove mv : allValidMoves) {
+             if (mv.placements.size() == 8 && (bestBingo == null || mv.equity > bestBingo.equity)) {
+                 bestBingo = mv;
+             }
+         }
+
          CandidateMove bestNormal = allValidMoves.get(0);
 
          CandidateMove bestNoBlank = null;
@@ -343,53 +356,67 @@ public class HeuristicBot extends BaseBot {
             int minScoreToBurnBlank = isFirstTurn ? 48 : 45;
             double minEquityToBurnBlank = isFirstTurn ? 20.0 : 15.0;
 
-            // โหมดเล่นจริง: ตาเปิดห้ามบังคับเผา Blank เด็ดขาด (ยอมให้เปลี่ยนหาบิงโกหรือปั้นมือรอสวนได้เรื่อยๆ)
-            // โหมด Self-play (< 500ms): จำกัดไว้กันบอทสองฝั่งวนลูปเปลี่ยนเบี้ยใส่กันไม่จบ
             int maxBlankSwaps;
             if (timeBudgetMs >= 500) {
                 maxBlankSwaps = isFirstTurn ? 99 : 4;
             } else {
                 maxBlankSwaps = isFirstTurn ? 6 : 3;
             }
+
             if (bestUsesBlank
+                    && bestNormal.rawScore < 55
                     && (bestNormal.rawScore < minScoreToBurnBlank || bestNormal.equity < minEquityToBurnBlank)
-                    && tilesInBag >= 8) {
-                if (bestNoBlank != null && bestNoBlank.rawScore >= 18) {
+                    && tilesInBag >= 5) {
+                // ถ้านอกตาเปิดมีท่าไม่ใช้ Blank ที่ Equity สวย (>= 18) หรือแต้มดิบ >= 18 และมือไม่พัง -> ลงเลยไม่ต้องเสียเทิร์น Swap
+                boolean goodNoBlank = (bestNoBlank != null) && (
+                        (!isFirstTurn && (bestNoBlank.equity >= 18.0 || (bestNoBlank.rawScore >= 18 && bestNoBlank.equity >= 12.0)))
+                        || (isFirstTurn && bestNoBlank.rawScore >= 26 && bestNoBlank.equity >= 24.0
+                            && !(hasStrongOpeningCore(rack) && bestNoBlank.rawScore < 38))
+                );
+                if (goodNoBlank) {
                     selected = bestNoBlank;
                 } else if (consecutiveSwaps < maxBlankSwaps) {
                     consecutiveSwaps++;
                     return new ArrayList<>();
-                } else if (bestNoBlank != null) {
+                } else if (bestNoBlank != null && bestNoBlank.equity > bestNormal.equity) {
                     selected = bestNoBlank;
                 }
             }
-             // 3. เงื่อนไขเปลี่ยนเบี้ยปกติ
+            // 3. เงื่อนไขเปลี่ยนเบี้ยปกติ
              if (selected == null) {
                  boolean rackBroken = isRackBroken(rack);
                  double leaveAfterBest = evaluateRackLeave(rack, bestNormal.placements);
 
-                 boolean terribleLeavePlay = (bestNormal.equity < 10.0)
-                         || (leaveAfterBest <= -9.0 && bestNormal.rawScore < 25);
+                 boolean terribleLeavePlay = (bestNormal.equity < 11.5)
+                         || (leaveAfterBest <= -9.5 && bestNormal.rawScore < 24);
 
-                 boolean preEndgameDump = (tilesInBag >= 8 && tilesInBag <= 20)
-                         && (leaveAfterBest <= -8.0 && bestNormal.rawScore < 24);
+                 // กลางเกม: ถ้าลงแล้ว Equity ต่ำเตี้ย (< 11) หรือมือพังยับ (leave <= -10 และแต้ม < 24) เปลี่ยนได้เลยไม่ต้องรอ rackBroken
+                 boolean awfulPlayRegardless = (bestNormal.equity < 11.0)
+                         || (leaveAfterBest <= -10.0 && bestNormal.rawScore < 24);
 
-                 boolean badOpening = isFirstTurn && tilesInBag >= 8 && (
-                         bestNormal.rawScore < 20 ||
-                         bestNormal.equity < 22.0 ||
-                         (hasStrongOpeningCore(rack) && bestNormal.rawScore < 36)
+                 boolean preEndgameDump = (tilesInBag >= 5 && tilesInBag <= 20)
+                         && (leaveAfterBest <= -9.0 && bestNormal.rawScore < 22);
+
+                 boolean badOpening = isFirstTurn && tilesInBag >= 5 && (
+                         bestNormal.rawScore < 24 ||
+                         bestNormal.equity < 24.0 ||
+                         (hasStrongOpeningCore(rack) && bestNormal.rawScore < 38)
                  );
 
-                 boolean awfulPlayRegardless = (bestNormal.equity < 6.0)
-                    || (leaveAfterBest <= -12.0 && bestNormal.rawScore < 22);
+                 // ตา Opening (โหมดเล่นจริง): เปลี่ยนกี่รอบก็ได้ (99) จนกว่าจะพร้อมลงเองหรือรอสวนคู่แข่ง
+                 int maxNormalSwaps;
+                 if (isFirstTurn) {
+                     maxNormalSwaps = (timeBudgetMs >= 500) ? 99 : 6;
+                 } else {
+                     maxNormalSwaps = 2;
+                 }
 
-                int maxNormalSwaps = isFirstTurn ? 2 : 1;
-                boolean shouldSwap = ((bestNormal.rawScore < 14 && rackBroken)
-                    || (terribleLeavePlay && rackBroken)
-                    || awfulPlayRegardless
-                    || preEndgameDump
-                    || badOpening)
-                    && (tilesInBag >= 8) && (consecutiveSwaps < maxNormalSwaps);
+                 boolean shouldSwap = ((bestNormal.rawScore < 14 && rackBroken)
+                         || (terribleLeavePlay && rackBroken)
+                         || awfulPlayRegardless
+                         || preEndgameDump
+                         || badOpening)
+                         && (tilesInBag >= 5) && (consecutiveSwaps < maxNormalSwaps);
 
                  if (shouldSwap) {
                      consecutiveSwaps++;
@@ -490,7 +517,20 @@ public class HeuristicBot extends BaseBot {
                 Set<Long> seenMasks = new HashSet<>();
                 int added = 0, cap = perLenCap[l];
                 for (Expr e : bl) {
-                    long uniqueKey = requireBoard ? (e.freqMask ^ ((long) e.boardPos << 56)) : e.freqMask;
+                    int maxS = -1, minS = 99, maxPos = 0, minPos = 0;
+                    for (int k = 0; k < e.typeIds.length; k++) {
+                        int tId = e.typeIds[k];
+                        int sc = (requireBoard && tId == profile.boardTypeId)
+                                ? boardTile.getScore()
+                                : profile.sampleTile[tId].getScore();
+                        if (sc > maxS) { maxS = sc; maxPos = k; }
+                        if (sc < minS) { minS = sc; minPos = k; }
+                    }
+                    // ถ้ามีเลขหนัก (>= 3 แต้ม) หรือ Blank (0 แต้ม) ให้เก็บลำดับตำแหน่งที่ต่างกันไว้ด้วย
+                    long posSig = (maxS >= 3 || minS == 0) ? (((long) maxPos << 3) | minPos) : 0L;
+                    long uniqueKey = e.freqMask ^ (posSig * 0x9E3779B97F4A7C15L);
+                    if (requireBoard) uniqueKey ^= ((long) (e.boardPos + 1) * 0xBF58476D1CE4E5B9L);
+
                     if (seenMasks.add(uniqueKey)) {
                         kept.add(e);
                         if (++added >= cap) break;
@@ -1959,7 +1999,7 @@ public class HeuristicBot extends BaseBot {
             }
         }
 
-        int nums = 0, ops = 0, addSubOps = 0, eqs = 0, heavy = 0;
+        int nums = 0, ops = 0, addSubOps = 0, eqs = 0, keptBlanks = 0, heavy = 0;
         double opQuality = 0.0;
         Map<String, Integer> counts = new HashMap<>();
 
@@ -1969,46 +2009,65 @@ public class HeuristicBot extends BaseBot {
             counts.merge(f, 1, Integer::sum);
 
             if (t.getType() == Tile.Type.BLANK) {
-                // เก็บไว้ = ต้นทุน 0
+                keptBlanks++;
             } else if (t.getType() == Tile.Type.EQUALS) {
                 eqs++;
             } else if (t.getType() == Tile.Type.OPERATOR) {
                 ops++;
                 if (f.equals("+/-")) { addSubOps++; opQuality += 3.5; }
                 else if (f.equals("+") || f.equals("-")) { addSubOps++; opQuality += 2.5; }
-                else if (f.equals("x/÷") || f.equals("×/÷")) { opQuality += 1.5; }
-                else { opQuality += 0.6; }
+                else if (f.equals("x/÷") || f.equals("×/÷")) { opQuality += 1.2; }
+                else { opQuality += 0.5; }
             } else {
                 nums++;
                 if (f.length() >= 2) heavy++;
             }
         }
 
-        // หักต้นทุนการเผา Blank ตรงๆ (-24 แต้มต่อตัว) เพื่อให้ Equity สะท้อนความคุ้มค่าจริง
+        int remCount = nums + ops + eqs + keptBlanks;
         double score = opQuality - (usedBlanks * 24.0);
+        if (remCount == 0) return score;
 
-        if (ops == 2) score += 5.0;
-        else if (ops == 3) score += 3.0;
-        else if (ops == 1) score += 0.5;
-        else if (ops == 4) score -= 2.5;
-        else if (ops >= 5) score -= 8.0 * (ops - 4);
-        else if (nums > 1) score -= 6.0;
+        // 1. แยกคุณภาพเครื่องหมาย: ถ้าไม่มี +, -, +/- เลย (เหลือแต่ x, ÷) ห้ามแจกโบนัส +5.0!
+        if (addSubOps >= 1) {
+            if (ops == 2) score += 5.0;
+            else if (ops == 3) score += 3.0;
+            else if (ops == 1) score += 1.0;
+            else if (ops == 4) score -= 2.5;
+            else if (ops >= 5) score -= 8.0 * (ops - 4);
+        } else {
+            if (ops == 1) score -= 1.5;
+            else if (ops == 2) score -= 2.5;
+            else if (ops == 3) score -= 4.5;
+            else if (ops >= 4) score -= 7.5;
+            else if (remCount >= 3 && nums >= 2) score -= 6.0; // เหลือ 3+ ตัวแต่ไร้เครื่องหมาย
+            else if (remCount == 2 && nums == 2) score -= 2.0; // ลงไป 6 ตัว เหลือเลขโดด 2 ตัว -> จั่วใหม่ 6 ใบ ไม่ถือว่ามือพัง
+        }
 
-        // หักโทษหนักเมื่อเหลือ '=' 2 ตัว โดยเฉพาะถ้าเหลือ [=] [=] ล้วนๆ
+        // 2. ประเมิน '=' ตามจำนวนเบี้ยที่เหลือ
         if (eqs == 1) score += 4.5;
         else if (eqs == 2) {
             if (addSubOps >= 2) score += 1.5;
             else if (nums == 0 && ops == 0) score -= 9.5;
             else score -= 5.0;
         } else if (eqs >= 3) score -= (eqs - 1) * 6.0;
-        else if (nums + ops > 0) score -= 3.0;
+        else if (remCount >= 3) score -= 3.0;
+        else if (remCount == 2) score -= 1.0;
 
         if (heavy > 0) {
             score -= (addSubOps >= 2 && heavy <= 2) ? (heavy * 0.8) : (heavy * 3.2);
             if (addSubOps == 0) score -= 3.5;
         }
         if (nums == 0 && ops > 0) score -= 6.0;
-        for (int c : counts.values()) if (c > 1) score -= (c - 1) * 1.5;
+
+        // หักโทษเบี้ยซ้ำ (เครื่องหมายซ้ำอย่าง [x/÷] [x/÷] หักหนักกว่าเลขซ้ำ)
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            int c = e.getValue();
+            if (c > 1) {
+                boolean isOpDup = isOperatorStr(e.getKey()) || e.getKey().equals("x/÷") || e.getKey().equals("×/÷");
+                score -= (c - 1) * (isOpDup ? 2.8 : 1.5);
+            }
+        }
 
         return score;
     }
@@ -2082,20 +2141,20 @@ public class HeuristicBot extends BaseBot {
         }
 
         // 5. เครื่องหมายคูณหาร:
-        // ในโหมด openingDig ถ้ามีบวกลบอยู่แล้ว (>= 1) จะโยน x/÷ ทิ้งด้วยเพื่อเปลี่ยน 6 ตัวขุดหา BLANK + '='
-        // (หากอยากเก็บ x/÷ ไว้เปลี่ยน 5 ตัวแทน ให้ลบเงื่อนไข "&& keptAddSub == 0" ออกครับ)
         boolean allowDualMulDiv = !openingDig || (keptAddSub == 0);
         if (allowDualMulDiv) {
             for (int i = 0; i < rack.size(); i++) {
                 String f = rack.get(i).getFaceValue();
-                if (!keep[i] && (f.equals("x/÷") || f.equals("×/÷")) && keptOps < 2) {
+                if (!keep[i] && (f.equals("x/÷") || f.equals("×/÷")) && keptOps < 2 && !keptFaces.contains(f)) {
                     keep[i] = true; keptOps++; keptFaces.add(f);
                 }
             }
         }
-        if (!isOpeningTurn && keptOps == 0) {
+        // เก็บ 'x' เพิ่มเป็นตัวที่ 2 เฉพาะตอนเปิดเกมที่มีแกนครบแล้ว (Blank + '=' + บวกลบ 1 ตัว + เลขหนัก) เพื่อให้เปลี่ยนแค่ตัวเกินอย่าง '/'
+        boolean readyOpeningWithBlank = isOpeningTurn && hasBlank && keptEq >= 1 && keptAddSub == 1 && keptHeavy >= 1;
+        if ((!isOpeningTurn && keptOps == 0) || (readyOpeningWithBlank && keptOps < 2)) {
             for (int i = 0; i < rack.size(); i++) {
-                if (!keep[i] && rack.get(i).getFaceValue().equals("x") && keptOps < 1) {
+                if (!keep[i] && rack.get(i).getFaceValue().equals("x") && keptOps < 2) {
                     keep[i] = true; keptOps++; keptFaces.add("x");
                     break;
                 }
@@ -2103,14 +2162,13 @@ public class HeuristicBot extends BaseBot {
         }
 
         // 6. เก็บเลขโดด 1-9 ไม่ซ้ำ:
-        // ถ้าเข้าโหมด openingDig -> ไม่เก็บเลขโดดธรรมดาเลย (0 ตัว) เพื่อเอาโควต้าไปจั่วหา BLANK และ '=' เต็มที่!
         int maxKeepNums;
         if (openingDig) {
             maxKeepNums = 0;
-        } else if (hasBlank && (keptEq == 0 || keptOps <= 1)) {
-            maxKeepNums = 1; // ถ้าเก็บเลขหนักอย่าง 20 ไปแล้ว 1 ตัว จะไม่เก็บเลขโดดเพิ่มเลย เพื่อเปลี่ยน 5 ตัวขุดหา '=' และเครื่องหมาย
+        } else if (hasBlank && (keptEq == 0 || keptAddSub == 0)) {
+            maxKeepNums = 1; // ขาด '=' หรือขาดบวกลบ -> เก็บเลขแค่ 1 ตัวเพื่อขุดเต็มที่
         } else {
-            maxKeepNums = 3;
+            maxKeepNums = 3; // มี Blank + '=' + บวกลบครบแล้ว -> เก็บเลขสวยๆ ไว้ปั้นบิงโกได้เลย
         }
 
         for (int i = 0; i < rack.size(); i++) {
@@ -2392,29 +2450,59 @@ public class HeuristicBot extends BaseBot {
         Set<Integer> checkedEmpty = new HashSet<>();
 
         // 2. เช็กหัวสมการและท้ายสมการตรงๆ (In-line Extension Threat)
+        // ถ้าปลายสมการเป็นพจน์ 0 (เช่น -0 หรือ -0x14) สแกนไกลถึง 8 ช่อง (ระยะเอื้อมสูงสุดของ 1 มือ)
+        int lineLen = lineEnd - lineStart + 1;
         boolean headOpenedBonus = false;
         boolean tailOpenedBonus = false;
 
-        int headEmpty = lineStart - 1;
-        if (headEmpty >= 0 && placedSet.contains(isHoriz ? fixed * 15 + lineStart : lineStart * 15 + fixed)) {
-            int hr = isHoriz ? fixed : headEmpty, hc = isHoriz ? headEmpty : fixed;
-            CellType ct = board.getCellType(hr, hc);
-            if (ct == CellType.TRIPLE_EQUATIONS || ct == CellType.DOUBLE_EQUATIONS) {
-                checkedEmpty.add(hr * 15 + hc);
-                headOpenedBonus = true;
-                penalty += (ct == CellType.TRIPLE_EQUATIONS) ? 24.0 : 12.0;
-            }
-        }
+        for (boolean checkTail : new boolean[]{false, true}) {
+            int boundaryPos = checkTail ? lineEnd : lineStart;
+            if (!placedSet.contains(isHoriz ? fixed * 15 + boundaryPos : boundaryPos * 15 + fixed)) continue;
 
-        int tailEmpty = lineEnd + 1;
-        if (tailEmpty < 15 && placedSet.contains(isHoriz ? fixed * 15 + lineEnd : lineEnd * 15 + fixed)) {
-            int tr = isHoriz ? fixed : tailEmpty, tc = isHoriz ? tailEmpty : fixed;
-            CellType ct = board.getCellType(tr, tc);
-            if (ct == CellType.TRIPLE_EQUATIONS || ct == CellType.DOUBLE_EQUATIONS) {
-                checkedEmpty.add(tr * 15 + tc);
-                tailOpenedBonus = true;
-                penalty += (ct == CellType.TRIPLE_EQUATIONS) ? 24.0 : 12.0;
+            int dir = checkTail ? 1 : -1;
+            boolean isZeroTerm = isZeroTermAtBoundary(board, isHoriz, fixed, lineStart, lineEnd, checkTail);
+            int maxScan = isZeroTerm ? 8 : 3;
+
+            double bestLineThreat = 0.0;
+            int emptyCount = 0;
+
+            for (int step = 1; step <= maxScan; step++) {
+                int pos = boundaryPos + dir * step;
+                if (pos < 0 || pos >= 15 || !isEmptyAt(board, isHoriz, fixed, pos)) break;
+                emptyCount++;
+
+                int r = isHoriz ? fixed : pos, c = isHoriz ? pos : fixed;
+                CellType ct = board.getCellType(r, c);
+                if (ct != CellType.TRIPLE_EQUATIONS && ct != CellType.DOUBLE_EQUATIONS) continue;
+
+                double threat = 0.0;
+                if (step == 1) {
+                    checkedEmpty.add(r * 15 + c);
+                    if (checkTail) tailOpenedBonus = true;
+                    else headOpenedBonus = true;
+                    if (ct == CellType.TRIPLE_EQUATIONS) threat = isZeroTerm ? 40.0 : 24.0;
+                    else threat = isZeroTerm ? 20.0 : 12.0;
+                } else if (isZeroTerm) {
+                    // พจน์ 0 หันหน้าหา 3E/2E ภายในระยะ 2..8 ช่อง -> คู่แข่งต่อ x/÷ ไปเหยียบฟรีๆ!
+                    if (ct == CellType.TRIPLE_EQUATIONS) {
+                        threat = (step <= 4) ? 38.0 : (step <= 6 ? 34.0 : 28.0);
+                    } else {
+                        threat = (step <= 4) ? 18.0 : (step <= 6 ? 14.0 : 10.0);
+                    }
+                } else if (step == 2) {
+                    threat = (ct == CellType.TRIPLE_EQUATIONS) ? 18.0 : 8.0;
+                } else if (step == 3 && lineLen >= 6) {
+                    threat = (ct == CellType.TRIPLE_EQUATIONS) ? 12.0 : 5.0;
+                }
+
+                if (threat > bestLineThreat) bestLineThreat = threat;
             }
+
+            // แม้ไม่มี 3E/2E ข้างหลัง ก็หัก -5.0 ถ้าทิ้งพจน์ 0 ห้อยไว้ปลายสมการ (บังคับให้ซ่อน -0 ไว้ข้างใน)
+            if (isZeroTerm && emptyCount >= 2 && bestLineThreat == 0.0) {
+                bestLineThreat = 5.0;
+            }
+            penalty += bestLineThreat;
         }
 
         // ถ้าเปิดช่องคูณจ่อทั้งหัวและท้ายสมการพร้อมกัน -> กับดักคูณ 4 / คูณ 6 / คูณ 9 หักเพิ่มทันที!
@@ -2454,6 +2542,27 @@ public class HeuristicBot extends BaseBot {
         return penalty;
     }
 
+    // เช็กว่าพจน์ที่ปลายสมการ (หัวหรือท้าย) มีตัวคูณ/หารเป็นเลข 0 เดี่ยวๆ หรือไม่ (เช่น -0x14)
+    private boolean isZeroTermAtBoundary(Board board, boolean isHoriz, int fixed,
+                                         int lineStart, int lineEnd, boolean checkTail) {
+        int pos = checkTail ? lineEnd : lineStart;
+        int dir = checkTail ? -1 : 1;
+
+        while (pos >= lineStart && pos <= lineEnd) {
+            String v = getTileAt(board, isHoriz, fixed, pos).getEffectiveValue();
+            if (v.equals("+") || v.equals("-") || v.equals("=")) break;
+
+            if (v.equals("0")) {
+                boolean prevIsDigit = (pos - 1 >= lineStart)
+                        && getTileAt(board, isHoriz, fixed, pos - 1).getEffectiveValue().matches("[0-9]");
+                boolean nextIsDigit = (pos + 1 <= lineEnd)
+                        && getTileAt(board, isHoriz, fixed, pos + 1).getEffectiveValue().matches("[0-9]");
+                if (!prevIsDigit && !nextIsDigit) return true;
+            }
+            pos += dir;
+        }
+        return false;
+    }
     // เช็กว่ามือเปิดเกมมีแกนหลักสวยพร้อมปั้นบิงโกหรือไม่ (มี 13/17/19 หรือ Blank + มี '=' + มีเครื่องหมายดี)
     private boolean hasStrongOpeningCore(List<Tile> rack) {
         boolean hasPremium = false;
@@ -2469,9 +2578,229 @@ public class HeuristicBot extends BaseBot {
                 else if (f.equals("+") || f.equals("-")) goodOps++;
             }
         }
-        return hasPremium && eqCount >= 1 && (dualOps >= 1 || goodOps >= 2);
+        return hasPremium && eqCount >= 1 && (dualOps >= 1 || goodOps >= 1);
     }
 
+// =========================================================================
+    // 9. COMMUTATIVE MULTIPLIER OPTIMIZER (ดันเลขหนักทับ 2P/3P โดยวัดจากแต้มและ Equity จริง)
+    // =========================================================================
+    private static class PlacedSlot {
+        final int row, col;
+        final Tile tile;
+        final String chosenVal;
+        final String effVal;
 
+        PlacedSlot(int row, int col, Tile tile, String chosenVal) {
+            this.row = row;
+            this.col = col;
+            this.tile = tile;
+            this.chosenVal = chosenVal;
+            this.effVal = (chosenVal != null) ? chosenVal : tile.getFaceValue();
+        }
+    }
+
+    private void optimizeTopCandidateMoves(Board board, List<Tile> rack,
+                                           List<CandidateMove> allValidMoves, int tilesInBag) {
+        int limit = Math.min(25, allValidMoves.size());
+        List<CandidateMove> extras = new ArrayList<>();
+        Set<String> seenLayouts = new HashSet<>();
+
+        for (int i = 0; i < limit; i++) {
+            CandidateMove mv = allValidMoves.get(i);
+            if (mv.placements.size() < 2) continue;
+
+            boolean isHoriz = (mv.placements.get(0).row == mv.placements.get(1).row);
+            List<PlacedSlot> slots = new ArrayList<>(mv.placements.size());
+            for (int k = 0; k < mv.placements.size(); k++) {
+                PlacementRecord p = mv.placements.get(k);
+                slots.add(new PlacedSlot(p.row, p.col, p.tile, mv.chosenValues.get(k)));
+            }
+            slots.sort(Comparator.comparingInt(s -> isHoriz ? s.col : s.row));
+
+            // 1. สลับเบี้ยที่ค่าเท่ากันแต่แต้มต่างกัน (เช่น BLANK(5) กับ 5, หรือ +/- กับ +)
+            for (int a = 0; a < slots.size(); a++) {
+                for (int b = a + 1; b < slots.size(); b++) {
+                    if (slots.get(a).effVal.equals(slots.get(b).effVal)
+                            && slots.get(a).tile.getScore() != slots.get(b).tile.getScore()) {
+                        List<PlacedSlot> swapped = new ArrayList<>(slots);
+                        Collections.swap(swapped, a, b);
+                        tryEvaluateReordered(board, rack, slots, swapped, isHoriz, tilesInBag, seenLayouts, extras);
+                    }
+                }
+            }
+
+            // แยกช่วงที่วางติดกันต่อเนื่อง (ไม่ข้ามเบี้ยเก่าบนกระดาน)
+            int runStart = 0;
+            while (runStart < slots.size()) {
+                int runEnd = runStart;
+                while (runEnd + 1 < slots.size()) {
+                    int pCur = isHoriz ? slots.get(runEnd).col : slots.get(runEnd).row;
+                    int pNxt = isHoriz ? slots.get(runEnd + 1).col : slots.get(runEnd + 1).row;
+                    if (pNxt == pCur + 1) runEnd++;
+                    else break;
+                }
+
+                if (runEnd - runStart + 1 >= 3) {
+                    // 2. สลับตัวคูณ A x B <-> B x A (เช่น 13x4 -> 4x13)
+                    trySwapMulFactors(board, rack, slots, slots, runStart, runEnd, isHoriz, tilesInBag, seenLayouts, extras);
+
+                    // 3. สลับพจน์บวกลบ (เช่น 13+5 -> 5+13 หรือ +13x4-52 -> -52+13x4 และ -52+4x13)
+                    List<List<PlacedSlot>> termVariants = generateAdditiveTermSwaps(slots, runStart, runEnd);
+                    for (List<PlacedSlot> tv : termVariants) {
+                        tryEvaluateReordered(board, rack, slots, tv, isHoriz, tilesInBag, seenLayouts, extras);
+                        trySwapMulFactors(board, rack, slots, tv, runStart, runEnd, isHoriz, tilesInBag, seenLayouts, extras);
+                    }
+                }
+                runStart = runEnd + 1;
+            }
+        }
+
+        allValidMoves.addAll(extras);
+    }
+
+    private void trySwapMulFactors(Board board, List<Tile> rack, List<PlacedSlot> coords,
+                                   List<PlacedSlot> current, int runStart, int runEnd,
+                                   boolean isHoriz, int tilesInBag,
+                                   Set<String> seenLayouts, List<CandidateMove> outMoves) {
+        for (int i = runStart + 1; i < runEnd; i++) {
+            String op = current.get(i).effVal;
+            if (!op.equals("x") && !op.equals("*")) continue;
+
+            int lStart = i - 1;
+            while (lStart >= runStart && !isOpOrEq(current.get(lStart).effVal)) lStart--;
+            lStart++;
+            if (lStart > i - 1) continue;
+
+            // ห้ามสลับข้ามเครื่องหมายหารทางซ้าย (เช่น a ÷ b x c)
+            if (lStart > runStart) {
+                String prevOp = current.get(lStart - 1).effVal;
+                if (prevOp.equals("÷") || prevOp.equals("/")) continue;
+            }
+
+            int rEnd = i + 1;
+            while (rEnd <= runEnd && !isOpOrEq(current.get(rEnd).effVal)) rEnd++;
+            rEnd--;
+            if (rEnd < i + 1) continue;
+
+            List<PlacedSlot> reordered = new ArrayList<>(current.size());
+            for (int k = 0; k < lStart; k++) reordered.add(current.get(k));
+            for (int k = i + 1; k <= rEnd; k++) reordered.add(current.get(k));
+            reordered.add(current.get(i));
+            for (int k = lStart; k <= i - 1; k++) reordered.add(current.get(k));
+            for (int k = rEnd + 1; k < current.size(); k++) reordered.add(current.get(k));
+
+            tryEvaluateReordered(board, rack, coords, reordered, isHoriz, tilesInBag, seenLayouts, outMoves);
+        }
+    }
+
+    private List<List<PlacedSlot>> generateAdditiveTermSwaps(List<PlacedSlot> slots, int runStart, int runEnd) {
+        List<List<PlacedSlot>> variants = new ArrayList<>();
+        int segStart = runStart;
+        while (segStart <= runEnd) {
+            int segEnd = segStart;
+            while (segEnd <= runEnd && !slots.get(segEnd).effVal.equals("=")) segEnd++;
+            segEnd--;
+
+            if (segEnd - segStart + 1 >= 3) {
+                // แยกพจน์ด้วย + หรือ -
+                List<int[]> terms = new ArrayList<>(); // {start, end, hasExplicitSign (1/0)}
+                int tStart = segStart;
+                boolean firstSigned = slots.get(segStart).effVal.equals("+") || slots.get(segStart).effVal.equals("-");
+                for (int k = segStart + 1; k <= segEnd; k++) {
+                    String v = slots.get(k).effVal;
+                    if ((v.equals("+") || v.equals("-")) && !isOpOrEq(slots.get(k - 1).effVal)) {
+                        terms.add(new int[]{tStart, k - 1, (tStart == segStart && !firstSigned) ? 0 : 1});
+                        tStart = k;
+                    }
+                }
+                terms.add(new int[]{tStart, segEnd, (tStart == segStart && !firstSigned) ? 0 : 1});
+
+                if (terms.size() >= 2) {
+                    for (int a = 0; a < terms.size(); a++) {
+                        for (int b = a + 1; b < terms.size(); b++) {
+                            int[] ta = terms.get(a);
+                            int[] tb = terms.get(b);
+                            List<PlacedSlot> reordered = new ArrayList<>(slots.size());
+                            for (int k = 0; k < segStart; k++) reordered.add(slots.get(k));
+
+                            if (ta[2] == 1 && tb[2] == 1) {
+                                // มีเครื่องหมายนำหน้าทั้งคู่ (เช่น +13x4 กับ -52) -> สลับทั้งก้อนได้เลย
+                                for (int idx = 0; idx < terms.size(); idx++) {
+                                    int[] src = (idx == a) ? tb : (idx == b ? ta : terms.get(idx));
+                                    for (int k = src[0]; k <= src[1]; k++) reordered.add(slots.get(k));
+                                }
+                            } else if (a == 0 && ta[2] == 0 && slots.get(tb[0]).effVal.equals("+")) {
+                                // พจน์แรกไม่มีเครื่องหมาย (เช่น 13 + 5) -> สลับเฉพาะตัวเนื้อหา คง '+' ไว้หน้าพจน์ที่ย้ายไป
+                                for (int k = tb[0] + 1; k <= tb[1]; k++) reordered.add(slots.get(k));
+                                for (int idx = 1; idx < terms.size(); idx++) {
+                                    if (idx == b) {
+                                        reordered.add(slots.get(tb[0])); // '+'
+                                        for (int k = ta[0]; k <= ta[1]; k++) reordered.add(slots.get(k));
+                                    } else {
+                                        int[] src = terms.get(idx);
+                                        for (int k = src[0]; k <= src[1]; k++) reordered.add(slots.get(k));
+                                    }
+                                }
+                            } else {
+                                continue;
+                            }
+
+                            for (int k = segEnd + 1; k < slots.size(); k++) reordered.add(slots.get(k));
+                            variants.add(reordered);
+                        }
+                    }
+                }
+            }
+            segStart = segEnd + 2;
+        }
+        return variants;
+    }
+
+    private void tryEvaluateReordered(Board board, List<Tile> rack,
+                                      List<PlacedSlot> coords, List<PlacedSlot> items,
+                                      boolean isHoriz, int tilesInBag,
+                                      Set<String> seenLayouts, List<CandidateMove> outMoves) {
+        int n = coords.size();
+        StringBuilder keySb = new StringBuilder();
+        for (int k = 0; k < n; k++) {
+            PlacedSlot c = coords.get(k);
+            PlacedSlot it = items.get(k);
+            keySb.append(c.row).append(',').append(c.col).append(':')
+                 .append(it.effVal).append('#').append(it.tile.getScore()).append(';');
+        }
+        if (!seenLayouts.add(keySb.toString())) return;
+
+        List<PlacementRecord> placements = new ArrayList<>(n);
+        List<String> chosenVals = new ArrayList<>(n);
+        StringBuilder preview = new StringBuilder("OPT:");
+
+        for (int k = 0; k < n; k++) {
+            PlacedSlot c = coords.get(k);
+            PlacedSlot it = items.get(k);
+            it.tile.setChosenValue(it.chosenVal);
+            board.placeTile(c.row, c.col, it.tile);
+            placements.add(new PlacementRecord(c.row, c.col, it.tile));
+            chosenVals.add(it.chosenVal);
+            preview.append(it.effVal);
+        }
+
+        if (validatePerpLines(board, placements, isHoriz) && EquationValidator.isValid(board)) {
+            int rawScore = ScoreCalculator.calculateScore(placements, board);
+            double leave = evaluateRackLeave(rack, placements);
+            double endgameBonus = (tilesInBag == 0 && placements.size() == rack.size()) ? 25.0 : 0.0;
+            double defPenalty = calculateDefensivePenalty(board, placements);
+            double equity = rawScore + leave + endgameBonus - defPenalty;
+            outMoves.add(new CandidateMove(placements, chosenVals, rawScore, equity, preview.toString()));
+        }
+
+        for (PlacementRecord p : placements) {
+            board.placeTile(p.row, p.col, null);
+            p.tile.setChosenValue(null);
+        }
+    }
+
+    private boolean isOpOrEq(String val) {
+        return val.equals("=") || isOperatorStr(val);
+    }
 }
 
