@@ -44,7 +44,7 @@ public class MainView extends Application {
     private Integer selectedBoardRow = null;
     private Integer selectedBoardCol = null;
 
-    // เพิ่มตัวแปรสำหรับคุมสถานะการเปลี่ยนเบี้ย
+    // Variables to manage tile exchange (swap) state
     private boolean isSwapping = false;
     private List<Integer> selectedTilesToSwap = new ArrayList<>();
 
@@ -98,7 +98,7 @@ public class MainView extends Application {
                 StackPane cell = createCellUI(type, tile, false, isPlacedThisTurn, isSelectedOnBoard);
 
                 cell.setOnMouseClicked(e -> {
-                    if (!controller.isPlayerTurn() || isSwapping) return; // บล็อกการกดกระดานถ้ากำลังกดเปลี่ยนเบี้ย
+                    if (!controller.isPlayerTurn() || isSwapping) return;
 
                     if (selectedRackIndex != null) {
                         controller.placeTileFromRack(row, col, selectedRackIndex);
@@ -152,7 +152,7 @@ public class MainView extends Application {
                 if (!controller.isPlayerTurn()) return;
 
                 if (!isSwapping) {
-                    // โหมดปกติ
+                    // Normal mode
                     if (selectedBoardRow != null && selectedBoardCol != null) {
                         controller.pullTileBackToRack(selectedBoardRow, selectedBoardCol);
                         clearSelection();
@@ -168,18 +168,17 @@ public class MainView extends Application {
                         selectedBoardRow = null;
                     }
                 } else {
-                    // โหมดเปลี่ยนเบี้ย (Swap)
+                    // Exchange mode
                     if (selectedTilesToSwap.contains(index)) {
-                        selectedTilesToSwap.remove(Integer.valueOf(index)); // ยกเลิกการเลือก
+                        selectedTilesToSwap.remove(Integer.valueOf(index));
                     } else {
-                        selectedTilesToSwap.add(index); // เลือกเบี้ย
+                        selectedTilesToSwap.add(index);
                     }
                 }
                 refreshUI();
                 e.consume();
             });
 
-            // เพิ่มเอฟเฟกต์สีแดงเมื่อเบี้ยถูกเลือกเพื่อเปลี่ยน
             if (isSwapping && selectedTilesToSwap.contains(index)) {
                 tileUI.setStyle("-fx-background-color: #FEF08A; -fx-background-radius: 6; " +
                         "-fx-border-color: #EF4444; -fx-border-radius: 6; -fx-border-width: 3;");
@@ -260,21 +259,21 @@ public class MainView extends Application {
 
         HBox systemBtnBox = new HBox(10);
         systemBtnBox.setAlignment(Pos.CENTER);
-        Button btnExit = createStyledButton("ออกจากเกม", "#CBD5E1", "#334155", 12);
-        Button btnReset = createStyledButton("เริ่มเกมใหม่", "#38BDF8", "#FFFFFF", 12);
+        Button btnExit = createStyledButton("Exit", "#CBD5E1", "#334155", 12);
+        Button btnReset = createStyledButton("New Game", "#38BDF8", "#FFFFFF", 12);
         systemBtnBox.getChildren().addAll(btnExit, btnReset);
 
         VBox statusBox = new VBox(8);
         statusBox.setPadding(new Insets(15));
         statusBox.setStyle("-fx-background-color: #FFFFFF; -fx-background-radius: 10; -fx-border-color: #E2E8F0; -fx-border-radius: 10;");
 
-        String statusTitle = controller.isPlayerTurn() ? "สถานะเกม: ตาของคุณ" : "สถานะเกม: ตาของ Bot...";
+        String statusTitle = controller.isPlayerTurn() ? "Game State: Player Turn" : "Game State: Bot Turn";
         Label lblTitle = new Label(statusTitle);
         lblTitle.setFont(Font.font("Segoe UI", FontWeight.BOLD, 14));
         lblTitle.setTextFill(Color.valueOf(controller.isPlayerTurn() ? "#22C55E" : "#EF4444"));
 
-        String currentTurnText = controller.isPlayerTurn() ? "คุณ" : "Bot";
-        Label lblDetail = new Label("ตาปัจจุบัน: " + currentTurnText + " | ระดับ Bot: ระดับ 3 (Hard)\nถุงเบี้ยคงเหลือ: " + controller.getRemainingTilesCount());
+        String currentTurnText = controller.isPlayerTurn() ? "Player" : "Bot";
+        Label lblDetail = new Label("Current Turn: " + currentTurnText + " | Hard Bot\nTiles remaining: " + controller.getRemainingTilesCount());
         lblDetail.setFont(Font.font("Segoe UI", FontWeight.NORMAL, 12));
         lblDetail.setTextFill(Color.valueOf("#64748B"));
 
@@ -284,11 +283,11 @@ public class MainView extends Application {
         actionBox.setPadding(new Insets(15));
         actionBox.setStyle("-fx-background-color: #FFFFFF; -fx-background-radius: 10; -fx-border-color: #E2E8F0; -fx-border-radius: 10;");
 
-        Label lblActionTitle = new Label("การกระทำของฉัน");
+        Label lblActionTitle = new Label("Player Action");
         lblActionTitle.setFont(Font.font("Segoe UI", FontWeight.BOLD, 13));
         lblActionTitle.setTextFill(Color.valueOf("#0F172A"));
 
-        Button btnBigPass = createStyledButton("➔  ผ่านตา", "#E2E8F0", "#334155", 14);
+        Button btnBigPass = createStyledButton("➔  Pass", "#E2E8F0", "#334155", 14);
         btnBigPass.setMaxWidth(Double.MAX_VALUE);
 
         btnBigPass.setOnAction(e -> {
@@ -301,13 +300,13 @@ public class MainView extends Application {
         HBox subActionBtnBox = new HBox(8);
         subActionBtnBox.setAlignment(Pos.CENTER);
 
-        // เปลี่ยนปุ่ม Swap ให้รองรับ 2 โหมด
-        Button btnSwap = createStyledButton(isSwapping ? "✓ ยืนยันเปลี่ยน" : "⇄ เปลี่ยน",
+        // Toggle Exchange button between selection and confirmation modes
+        Button btnSwap = createStyledButton(isSwapping ? "✓ Confirm" : "⇄ Exchange",
                 isSwapping ? "#22C55E" : "#FDE047",
                 isSwapping ? "#FFFFFF" : "#422006", 12);
 
-        Button btnShuffle = createStyledButton("⇋ สับเรียง", "#94A3B8", "#FFFFFF", 12);
-        Button btnRecall = createStyledButton("↓ ดึงกลับ", "#EF4444", "#FFFFFF", 12);
+        Button btnShuffle = createStyledButton("⇋ Shuffle", "#94A3B8", "#FFFFFF", 12);
+        Button btnRecall = createStyledButton("↓ Recall", "#EF4444", "#FFFFFF", 12);
 
         btnSwap.setOnAction(e -> {
             if (!isSwapping) {
@@ -344,18 +343,18 @@ public class MainView extends Application {
 
         subActionBtnBox.getChildren().addAll(btnSwap, btnShuffle, btnRecall);
 
-        Button btnSubmit = createStyledButton("✓ ยืนยันสมการ (Submit)", "#22C55E", "#FFFFFF", 14);
+        Button btnSubmit = createStyledButton("✓ Submit Equation", "#22C55E", "#FFFFFF", 14);
         btnSubmit.setMaxWidth(Double.MAX_VALUE);
 
-        // --- ลอจิกปุ่ม Submit แบบใหม่ เด้งให้เลือกค่าเบี้ยตอนกดปุ่มนี้ ---
+        // --- Submit logic: prompt for special tile values before validation ---
         btnSubmit.setOnAction(e -> {
 
-            // 1. วนเช็กเบี้ยทั้งหมดที่เพิ่งวางในตานี้
+            // 1. Check all tiles placed this turn
             for (GameController.PlacementRecord record : controller.getCurrentTurnPlacements()) {
                 Tile tile = record.tile;
                 String face = tile.getFaceValue();
 
-                // ตรวจสอบว่าเป็นเบี้ยพิเศษหรือไม่
+                // Check if it is a special tile
                 if (face.equals("+/-") || face.equals("x/÷") || face.equals("×/÷") || face.isEmpty()) {
                     List<String> choices = new ArrayList<>();
 
@@ -364,15 +363,15 @@ public class MainView extends Application {
                     } else if (face.equals("x/÷") || face.equals("×/÷")) {
                         choices.add("x");
                         choices.add("÷");
-                    } else { // กรณีเป็น Blank (หน้าเบี้ยว่างเปล่า)
-                        for (int i = 0; i <= 20; i++) choices.add(String.valueOf(i)); // ให้เลือกได้ตั้งแต่ 0-20
-                        choices.addAll(List.of("+", "-", "x", "÷", "=")); // ใส่เครื่องหมายคณิตศาสตร์
+                    } else { // Blank tile
+                        for (int i = 0; i <= 20; i++) choices.add(String.valueOf(i)); // Numbers 0-20
+                        choices.addAll(List.of("+", "-", "x", "÷", "=")); // Math operators
                     }
 
                     javafx.scene.control.ChoiceDialog<String> dialog = new javafx.scene.control.ChoiceDialog<>(choices.get(0), choices);
-                    dialog.setTitle("เลือกค่าของเบี้ยพิเศษ");
-                    dialog.setHeaderText("คุณกำลังยืนยันสมการที่มีเบี้ยพิเศษ");
-                    dialog.setContentText("ต้องการให้เบี้ยนี้แทนเครื่องหมายหรือตัวเลขใด:");
+                    dialog.setTitle("Select Special Tile Value");
+                    dialog.setHeaderText("Special tile detected in your equation");
+                    dialog.setContentText("Choose the number or operator for this tile:");
 
                     dialog.showAndWait().ifPresent(choice -> {
                         tile.setChosenValue(choice);
@@ -380,7 +379,7 @@ public class MainView extends Application {
                 }
             }
 
-            // 2. เมื่อเลือกครบหมดแล้ว (หรือไม่มีเบี้ยพิเศษ) ค่อยส่งไปเช็กว่าสมการถูกไหม
+            // 2. Validate the board once all special tile values are chosen
             if (EquationValidator.isValid(controller.getBoard())) {
                 int turnScore = ScoreCalculator.calculateScore(controller.getCurrentTurnPlacements(), controller.getBoard());
 
@@ -389,7 +388,7 @@ public class MainView extends Application {
                 controller.getCurrentTurnPlacements().clear();
 
                 controller.switchTurn();
-                System.out.println("✅ สมการถูกต้อง! ได้รับ " + turnScore + " คะแนน");
+                System.out.println("[OK] Valid equation! Earned +" + turnScore + " points.");
 
                 clearSelection();
                 refreshUI();
@@ -401,23 +400,23 @@ public class MainView extends Application {
                 }
 
             } else {
-                System.out.println("❌ สมการผิดพลาด!");
+                System.out.println("[INVALID] Equation is invalid!");
 
-                // ล้างค่าเบี้ยพิเศษทิ้ง เพื่อให้ตอนจัดเรียงใหม่หรือดึงกลับ เบี้ยจะได้กลับมาเป็นค่าว่างเหมือนเดิม
+                // Reset special tile values so they return to blank when rearranged or recalled
                 for (GameController.PlacementRecord record : controller.getCurrentTurnPlacements()) {
                     record.tile.setChosenValue(null);
                 }
 
-                // โชว์แจ้งเตือนว่าสมการผิด
+                // Show invalid equation warning
                 Alert alert = new Alert(Alert.AlertType.WARNING);
-                alert.setTitle("สมการไม่ถูกต้อง");
+                alert.setTitle("Invalid Equation");
                 alert.setHeaderText(null);
-                alert.setContentText("สมการที่คุณวางไม่ถูกต้องตามหลักคณิตศาสตร์ หรือผิดกฎการวาง กรุณาแก้ไขใหม่ครับ");
+                alert.setContentText("Your equation is mathematically incorrect or violates placement rules. Please revise your move.");
                 alert.showAndWait();
             }
         });
 
-        // ล็อกปุ่มอื่นๆ ขณะกำลังเลือกเบี้ยเปลี่ยน หรือไม่ใช่ตาผู้เล่น
+        // Disable other action buttons while swapping or during Bot's turn
         if (!controller.isPlayerTurn() || isSwapping) {
             btnBigPass.setDisable(true);
             btnShuffle.setDisable(true);
@@ -551,17 +550,17 @@ public class MainView extends Application {
 
         String resultMessage;
         if (playerScore > botScore) {
-            resultMessage = "🎉 ขอแสดงความยินดี! คุณคือผู้ชนะ";
+            resultMessage = "Congratulations! You Win!";
         } else if (botScore > playerScore) {
-            resultMessage = "🤖 Bot เป็นฝ่ายชนะ! พยายามใหม่อีกครั้งนะ";
+            resultMessage = "Bot Wins! Better luck next time.";
         } else {
-            resultMessage = "🤝 เสมอกัน! สูสีมากครับ";
+            resultMessage = "It's a Draw! Close match.";
         }
 
         Alert alert = new Alert(Alert.AlertType.INFORMATION);
-        alert.setTitle("จบเกม (Game Over)");
+        alert.setTitle("Game Over");
         alert.setHeaderText(resultMessage);
-        alert.setContentText("คะแนนของคุณ: " + playerScore + " คะแนน\nคะแนนของ Bot: " + botScore + " คะแนน");
+        alert.setContentText("Your Score: " + playerScore + "\nBot Score: " + botScore);
 
         alert.showAndWait();
     }
@@ -574,7 +573,7 @@ public class MainView extends Application {
                 controller.executeBotTurn();
                 refreshUI();
 
-                System.out.println("➔ Bot เล่นเสร็จแล้ว ตาของคุณ!");
+                System.out.println("-> Bot finished its turn. Your turn!");
             });
             pause.play();
         }

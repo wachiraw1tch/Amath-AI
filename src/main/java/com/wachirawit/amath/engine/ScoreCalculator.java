@@ -43,7 +43,6 @@ public class ScoreCalculator {
         // 3. กติกาพิเศษ: BINGO (+40 คะแนน) เมื่อลงเบี้ยพร้อมกัน 8 ตัวในตาเดียว
         if (placements.size() == 8) {
             totalTurnScore += 40;
-            System.out.println("🎉 BINGO! ได้รับคะแนนโบนัสพิเศษ +40 คะแนน");
         }
 
         return totalTurnScore;

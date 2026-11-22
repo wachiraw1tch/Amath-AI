@@ -9,6 +9,5 @@ public abstract class BaseBot {
 
     public BaseBot(String name) { this.name = name; }
 
-    // บังคับให้บอททุกตัวต้องมีเมธอด makeMove
     public abstract void makeMove(Board board, List<Tile> rack);
 }
