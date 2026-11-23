@@ -24,9 +24,106 @@ public class HeuristicBot extends BaseBot {
     private static final String[] BLANK_ALL_CHOICES  = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "+", "-", "x", "÷"};
     private static final String[] BLANK_NUM_CHOICES  = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
 
+
+
+    private TurnAnalysis lastTurnAnalysis = null;
+
+    public TurnAnalysis getLastTurnAnalysis() {
+        return lastTurnAnalysis;
+    }
+
+    public static class PlacedTileInfo {
+        public final int row, col, score;
+        public final String face, val;
+
+        public PlacedTileInfo(int row, int col, String face, String val, int score) {
+            this.row = row;
+            this.col = col;
+            this.face = face;
+            this.val = val;
+            this.score = score;
+        }
+    }
+
+    public static class TurnAnalysis {
+        public final String bestPreview;
+        public final int bestRawScore;
+        public final double bestEquity;
+        public final int bestTilesUsed;
+        public final List<PlacedTileInfo> bestPlacements;
+
+        public final double secondBestEquity;
+        public final String secondBestPreview;
+
+        public final int highestRawScore;
+        public final double highestRawEquity;
+        public final String highestRawPreview;
+
+        public TurnAnalysis(String bestPreview, int bestRawScore, double bestEquity, int bestTilesUsed,
+                            List<PlacedTileInfo> bestPlacements,
+                            double secondBestEquity, String secondBestPreview,
+                            int highestRawScore, double highestRawEquity, String highestRawPreview) {
+            this.bestPreview = bestPreview;
+            this.bestRawScore = bestRawScore;
+            this.bestEquity = bestEquity;
+            this.bestTilesUsed = bestTilesUsed;
+            this.bestPlacements = bestPlacements;
+            this.secondBestEquity = secondBestEquity;
+            this.secondBestPreview = secondBestPreview;
+            this.highestRawScore = highestRawScore;
+            this.highestRawEquity = highestRawEquity;
+            this.highestRawPreview = highestRawPreview;
+        }
+    }
+
+    private TurnAnalysis buildTurnAnalysis(List<CandidateMove> allValidMoves, CandidateMove bestMove) {
+        String bestCellSig = buildCellSignature(bestMove.placements);
+
+        List<PlacedTileInfo> bestInfo = new ArrayList<>(bestMove.placements.size());
+        for (int i = 0; i < bestMove.placements.size(); i++) {
+            PlacementRecord p = bestMove.placements.get(i);
+            String face = p.tile.getFaceValue();
+            String chosen = bestMove.chosenValues.get(i);
+            String val = (chosen != null) ? chosen : face;
+            bestInfo.add(new PlacedTileInfo(p.row, p.col, face, val, p.tile.getScore()));
+        }
+
+        double secondBestEq = Double.NEGATIVE_INFINITY;
+        String secondBestPrev = "";
+
+        CandidateMove highestRaw = bestMove;
+        for (CandidateMove mv : allValidMoves) {
+            if (mv.rawScore > highestRaw.rawScore) {
+                highestRaw = mv;
+            }
+            if (mv != bestMove && !buildCellSignature(mv.placements).equals(bestCellSig)) {
+                if (mv.equity > secondBestEq) {
+                    secondBestEq = mv.equity;
+                    secondBestPrev = mv.eqText; 
+                }
+            }
+        }
+
+        return new TurnAnalysis(
+                bestMove.eqText, bestMove.rawScore, bestMove.equity, bestMove.placements.size(),
+                bestInfo,
+                secondBestEq, secondBestPrev,
+                highestRaw.rawScore, highestRaw.equity, highestRaw.eqText
+        );
+    }
+
+    private String buildCellSignature(List<PlacementRecord> placements) {
+        int[] coords = new int[placements.size()];
+        for (int i = 0; i < placements.size(); i++) {
+            coords[i] = placements.get(i).row * 15 + placements.get(i).col;
+        }
+        Arrays.sort(coords);
+        return Arrays.toString(coords);
+    }
+
     // =========================================================================
-    // MULTISET RACK PROFILE (แก้บั๊กเบี้ยซ้ำชนกันเอง เช่น [1]x2 ใน Case 2 หรือ [÷]x2 ใน Case 4)
-    // ใช้ 6 บิตต่อชนิดเบี้ย รองรับสูงสุด 9 ชนิด (8 จากมือ + 1 บนกระดาน) ใน long ตัวเดียว!
+    // MULTISET RACK PROFILE
+    // ใช้ 6 บิตต่อชนิดเบี้ย รองรับสูงสุด 9 ชนิด (8 จากมือ + 1 บนกระดาน) ใน long ตัวเดียว
     // =========================================================================
     private static class RackProfile {
         final int numRackTypes;
@@ -218,6 +315,7 @@ public class HeuristicBot extends BaseBot {
     }
 
     public List<PlacementRecord> makeHeuristicMove(Board board, List<Tile> rack, int tilesInBag) {
+        this.lastTurnAnalysis = null;
         if (rack.isEmpty()) return new ArrayList<>();
 
         long startTime = System.currentTimeMillis();
@@ -318,8 +416,8 @@ public class HeuristicBot extends BaseBot {
 
         // --- ขั้นตอนตัดสินใจขั้นสุดท้าย ---
         CandidateMove selected = null;
-
-     if (!allValidMoves.isEmpty()) {
+        CandidateMove bestDeterministic = null;
+        if (!allValidMoves.isEmpty()) {
          allValidMoves.sort((a, b) -> {
              int cmp = Double.compare(b.equity, a.equity);
              return (cmp != 0) ? cmp : Integer.compare(b.rawScore, a.rawScore);
@@ -419,16 +517,21 @@ public class HeuristicBot extends BaseBot {
                  } else {
                      selected = bestNormal;
                  }
+                 bestDeterministic = bestNormal;
              }
          }
-     } else if (bestBingo != null) {
+        } else if (bestBingo != null) {
          selected = bestBingo;
-     }
+        }
 
-     if (selected == null) {
+        if (selected == null) {
          consecutiveSwaps++;
          return new ArrayList<>();
-     }
+        }
+
+        if (!allValidMoves.isEmpty()) {
+         this.lastTurnAnalysis = buildTurnAnalysis(allValidMoves, bestDeterministic != null ? bestDeterministic : selected);
+        }
 
      consecutiveSwaps = 0;
      for (int i = 0; i < selected.placements.size(); i++) {
