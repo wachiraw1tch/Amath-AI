@@ -23,7 +23,7 @@ public class BoardScanner {
     private static List<String> scanLine(Board board, int index, boolean isHorizontal) {
         List<String> found = new ArrayList<>();
         StringBuilder currentEquation = new StringBuilder();
-        int tileCount = 0; // 🔥 นับจำนวนเบี้ยแทนความยาว String เช่นกัน
+        int tileCount = 0; //นับจำนวนเบี้ยแทนความยาว String เช่นกัน
 
         for (int i = 0; i<15; i++){
             int r = isHorizontal ? index : i;

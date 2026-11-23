@@ -356,12 +356,7 @@ public class HeuristicBot extends BaseBot {
             int minScoreToBurnBlank = isFirstTurn ? 48 : 45;
             double minEquityToBurnBlank = isFirstTurn ? 20.0 : 15.0;
 
-            int maxBlankSwaps;
-            if (timeBudgetMs >= 500) {
-                maxBlankSwaps = isFirstTurn ? 99 : 4;
-            } else {
-                maxBlankSwaps = isFirstTurn ? 6 : 3;
-            }
+            int maxBlankSwaps = isFirstTurn ? Integer.MAX_VALUE : (timeBudgetMs >= 500 ? 4 : 3);
 
             if (bestUsesBlank
                     && bestNormal.rawScore < 55
@@ -404,12 +399,7 @@ public class HeuristicBot extends BaseBot {
                  );
 
                  // ตา Opening (โหมดเล่นจริง): เปลี่ยนกี่รอบก็ได้ (99) จนกว่าจะพร้อมลงเองหรือรอสวนคู่แข่ง
-                 int maxNormalSwaps;
-                 if (isFirstTurn) {
-                     maxNormalSwaps = (timeBudgetMs >= 500) ? 99 : 6;
-                 } else {
-                     maxNormalSwaps = 2;
-                 }
+                 int maxNormalSwaps = isFirstTurn ? Integer.MAX_VALUE : 2;
 
                  boolean shouldSwap = ((bestNormal.rawScore < 14 && rackBroken)
                          || (terribleLeavePlay && rackBroken)
@@ -479,7 +469,7 @@ public class HeuristicBot extends BaseBot {
         Map<Long, List<Expr>> rawByValue = new HashMap<>();
         int[] countHolder = {0};
 
-        int maxLen = (timeBudgetMs >= 500) ? 6 : 5;
+        int maxLen = (timeBudgetMs >= 500 || boardTile == null) ? 6 : 5;
         String[] tokBuf = new String[maxLen];
         int[] typeBuf = new int[maxLen];
         String[] chosenBuf = new String[maxLen];

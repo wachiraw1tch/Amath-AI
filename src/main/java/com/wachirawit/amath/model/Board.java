@@ -115,7 +115,7 @@ public class Board {
         return grid[r][c] == null;
     }
 
-    // เมธอดสำหรับเช็กว่า "กระดานว่างเปล่า (เป็นตาแรกของเกม)" หรือไม่
+    // method สำหรับเช็กว่า "กระดานว่างเปล่า (เป็นตาแรกของเกม)" หรือไม่
     public boolean isEmpty() {
         return grid[7][7] == null;
     }
