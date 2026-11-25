@@ -3,18 +3,25 @@ package com.wachirawit.amath.model;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Random;
 
 public class TilePool {
     private List<Tile> pool;
+    private final Random rng;
 
     public TilePool() {
-        pool = new ArrayList<>();
+        this(System.nanoTime());
+    }
+
+    public TilePool(long seed) {
+        this.rng = new Random(seed);
+        this.pool = new ArrayList<>();
         initializePool();
         shuffle();
     }
 
     private void initializePool() {
-        //Number
+        // Number
         addTiles(Tile.Type.NUMBER, "0", 1, 5);
         addTiles(Tile.Type.NUMBER, "1", 1, 6);
         addTiles(Tile.Type.NUMBER, "2", 1, 6);
@@ -37,7 +44,7 @@ public class TilePool {
         addTiles(Tile.Type.NUMBER, "19", 7, 1);
         addTiles(Tile.Type.NUMBER, "20", 5, 1);
 
-        //operator
+        // Operator
         addTiles(Tile.Type.OPERATOR, "+", 2, 4);
         addTiles(Tile.Type.OPERATOR, "-", 2, 4);
         addTiles(Tile.Type.OPERATOR, "x", 2, 4);
@@ -45,21 +52,21 @@ public class TilePool {
         addTiles(Tile.Type.OPERATOR, "+/-", 1, 5);
         addTiles(Tile.Type.OPERATOR, "x/÷", 1, 4);
 
-        //equals
+        // Equals
         addTiles(Tile.Type.EQUALS, "=", 1, 11);
 
-        //Blank
+        // Blank
         addTiles(Tile.Type.BLANK, "", 0, 4);
     }
 
-    private void addTiles(Tile.Type type, String faceValue, int score, int count){
-        for (int i = 0; i < count; i++){
+    private void addTiles(Tile.Type type, String faceValue, int score, int count) {
+        for (int i = 0; i < count; i++) {
             pool.add(new Tile(type, faceValue, score));
         }
     }
 
     public void shuffle() {
-        Collections.shuffle(pool);
+        Collections.shuffle(pool, this.rng);
     }
 
     public Tile drawTile() {
@@ -75,11 +82,10 @@ public class TilePool {
 
     public boolean isEmpty() {
         return getRemainingCount() == 0;
-
     }
 
     public void returnTiles(List<Tile> returnedTiles) {
-        pool.addAll(returnedTiles); // เปลี่ยนจาก tiles เป็น pool
-        java.util.Collections.shuffle(pool); // เปลี่ยนจาก tiles เป็น pool
+        pool.addAll(returnedTiles);
+        shuffle();
     }
 }

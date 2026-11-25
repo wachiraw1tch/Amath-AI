@@ -15,6 +15,8 @@ public class HeuristicBot extends BaseBot {
     private final Random rnd = new Random();
     private int consecutiveSwaps = 0;
     private boolean lastTurnWasOpening = false;
+    private final boolean useV2Leave;
+    private int currentTilesInBag = 20;
 
     private static final long RAT_OFFSET = 100_000_000L;
     private static final long DEN_MASK = (1L << 21) - 1L;
@@ -296,13 +298,18 @@ public class HeuristicBot extends BaseBot {
     }
 
     public HeuristicBot(String name, double epsilon) {
-        this(name, epsilon, 80);
+        this(name, epsilon, 80, false);
     }
 
     public HeuristicBot(String name, double epsilon, long timeBudgetMs) {
+        this(name, epsilon, timeBudgetMs, false);
+    }
+
+    public HeuristicBot(String name, double epsilon, long timeBudgetMs, boolean useV2Leave) {
         super(name);
         this.epsilon = epsilon;
         this.timeBudgetMs = timeBudgetMs;
+        this.useV2Leave = useV2Leave;
     }
 
     @Override
@@ -316,6 +323,7 @@ public class HeuristicBot extends BaseBot {
 
     public List<PlacementRecord> makeHeuristicMove(Board board, List<Tile> rack, int tilesInBag) {
         this.lastTurnAnalysis = null;
+        this.currentTilesInBag = tilesInBag;
         if (rack.isEmpty()) return new ArrayList<>();
 
         long startTime = System.currentTimeMillis();
@@ -2083,6 +2091,9 @@ public class HeuristicBot extends BaseBot {
     }
 
     private double evaluateRackLeave(List<Tile> rack, List<PlacementRecord> placed) {
+        if (useV2Leave) {
+            return evaluateRackLeaveV2(rack, placed);
+        }
         Set<Tile> placedSet = new HashSet<>();
         int usedBlanks = 0;
         for (PlacementRecord p : placed) {
@@ -2154,6 +2165,120 @@ public class HeuristicBot extends BaseBot {
         if (nums == 0 && ops > 0) score -= 6.0;
 
         // หักโทษเบี้ยซ้ำ (เครื่องหมายซ้ำอย่าง [x/÷] [x/÷] หักหนักกว่าเลขซ้ำ)
+        for (Map.Entry<String, Integer> e : counts.entrySet()) {
+            int c = e.getValue();
+            if (c > 1) {
+                boolean isOpDup = isOperatorStr(e.getKey()) || e.getKey().equals("x/÷") || e.getKey().equals("×/÷");
+                score -= (c - 1) * (isOpDup ? 2.8 : 1.5);
+            }
+        }
+
+        return score;
+    }
+
+    // =========================================================================
+    // V2.2 RACK LEAVE (Proportional Endgame Dead-Rack + Double-Blank + Mild MulDiv)
+    // =========================================================================
+    private double evaluateRackLeaveV2(List<Tile> rack, List<PlacementRecord> placed) {
+        Set<Tile> placedSet = new HashSet<>();
+        int usedBlanks = 0;
+        for (PlacementRecord p : placed) {
+            placedSet.add(p.tile);
+            if (p.tile.getType() == Tile.Type.BLANK || p.tile.getFaceValue().isEmpty()) {
+                usedBlanks++;
+            }
+        }
+
+        int nums = 0, ops = 0, addSubOps = 0, mulDivOps = 0;
+        int eqs = 0, keptBlanks = 0, heavy = 0, zeros = 0, remScoreSum = 0;
+        double opQuality = 0.0;
+        Map<String, Integer> counts = new HashMap<>();
+
+        for (Tile t : rack) {
+            if (placedSet.contains(t)) continue;
+            String f = t.getFaceValue();
+            remScoreSum += t.getScore();
+            counts.merge(f, 1, Integer::sum);
+
+            if (t.getType() == Tile.Type.BLANK || f.isEmpty()) {
+                keptBlanks++;
+            } else if (t.getType() == Tile.Type.EQUALS) {
+                eqs++;
+            } else if (t.getType() == Tile.Type.OPERATOR) {
+                ops++;
+                if (f.equals("+/-")) { addSubOps++; opQuality += 3.5; }
+                else if (f.equals("+") || f.equals("-")) { addSubOps++; opQuality += 2.5; }
+                else if (f.equals("x/÷") || f.equals("×/÷")) { mulDivOps++; opQuality += 1.2; }
+                else { mulDivOps++; opQuality += 0.5; }
+            } else {
+                nums++;
+                if (f.length() >= 2) heavy++;
+                if (f.equals("0")) zeros++;
+            }
+        }
+
+        int remCount = nums + ops + eqs + keptBlanks;
+
+        // 1. ENDGAME MODE (ถุงเหลือ 0): ปิดเกมไม่โดนหัก Blank + โทษมือตายแปรผันตามแต้มเสี่ยงโดนหัก
+        if (currentTilesInBag == 0) {
+            if (remCount == 0) return 0.0;
+
+            double endScore = -(remScoreSum * 1.2);
+            if (keptBlanks > 0) endScore += 5.0 * keptBlanks;
+
+            if (eqs == 0 && ops == 0 && keptBlanks == 0) {
+                endScore -= (remScoreSum * 0.8 + Math.max(0, remCount - 1) * 2.5);
+            } else if (eqs >= 1 && (ops >= 1 || keptBlanks >= 1) && nums >= 1) {
+                endScore += 3.0;
+            }
+            return endScore;
+        }
+
+        // 2. NON-LINEAR DOUBLE-BLANK
+        double blankPenalty = (usedBlanks == 1 && keptBlanks >= 1) ? 18.0 : (usedBlanks * 24.0);
+
+        double score = opQuality - blankPenalty;
+        if (remCount == 0) return score;
+
+        // 3. V1 BASELINE + MILD MUL/DIV FIX + ZERO BONUS
+        if (addSubOps >= 1) {
+            if (ops == 2) score += 5.0;
+            else if (ops == 3) score += 3.0;
+            else if (ops == 1) score += 1.0;
+            else if (ops == 4) score -= 2.5;
+            else if (ops >= 5) score -= 8.0 * (ops - 4);
+
+            if (mulDivOps == 2) score -= 1.5;
+            else if (mulDivOps >= 3) score -= 4.0;
+        } else {
+            if (ops == 1) score -= 1.5;
+            else if (ops == 2) score -= 2.5;
+            else if (ops == 3) score -= 4.5;
+            else if (ops >= 4) score -= 7.5;
+            else if (remCount >= 3 && nums >= 2) score -= 6.0;
+            else if (remCount == 2 && nums == 2) score -= 2.0;
+        }
+
+        if (eqs == 1) score += 4.5;
+        else if (eqs == 2) {
+            if (addSubOps >= 2) score += 1.5;
+            else if (nums == 0 && ops == 0) score -= 9.5;
+            else score -= 5.0;
+        } else if (eqs >= 3) score -= (eqs - 1) * 6.0;
+        else if (remCount >= 3) score -= 3.0;
+        else if (remCount == 2) score -= 1.0;
+
+        if (heavy > 0) {
+            score -= (addSubOps >= 2 && heavy <= 2) ? (heavy * 0.8) : (heavy * 3.2);
+            if (addSubOps == 0) score -= 3.5;
+        }
+
+        if (zeros > 0) {
+            score += Math.min(zeros, 2) * 0.5;
+        }
+
+        if (nums == 0 && ops > 0) score -= 6.0;
+
         for (Map.Entry<String, Integer> e : counts.entrySet()) {
             int c = e.getValue();
             if (c > 1) {

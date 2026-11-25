@@ -93,7 +93,7 @@ print(f"RMSE : {root_mean_squared_error(yr_va, va_pred):.2f} pts")
 spread_model.booster_.save_model(str(MODEL_DIR / "future_spread_lgbm.txt"))
 
 # =========================================================================
-# FEATURE IMPORTANCE (เช็กว่าโมเดลอ่านเกม A-Math ออกจริงไหม)
+# FEATURE IMPORTANCE
 # =========================================================================
 imp = pd.DataFrame({
     "feature": FEATURE_COLS,
