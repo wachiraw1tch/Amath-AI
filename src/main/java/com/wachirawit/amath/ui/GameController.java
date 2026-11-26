@@ -12,7 +12,9 @@ import com.wachirawit.amath.model.TilePool;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 public class GameController {
     public static final int MIN_BAG_TO_SWAP = 5;
@@ -36,10 +38,27 @@ public class GameController {
 
     // AI Coach & Eval Bar state
     private boolean coachEnabled = true;
-    private double playerWinProb = 0.534; // ค่าเริ่มต้นฝั่งเริ่มก่อนจากสถิติ 5,000 เกม
+    private double playerWinProb = 0.534; // Initial value for the side moving first, based on 5,000 games
+    
+    public static class EvalPoint {
+        public final int turn;
+        public final double playerWinProb;
+        public final boolean isPlayerMove;
+        public final String summary;
+        public MoveCoach.Grade grade;
+
+        public EvalPoint(int turn, double playerWinProb, boolean isPlayerMove, String summary) {
+            this.turn = turn;
+            this.playerWinProb = playerWinProb;
+            this.isPlayerMove = isPlayerMove;
+            this.summary = summary;
+        }
+    }
+
+    private final List<EvalPoint> evalHistory = new ArrayList<>();
     private MoveCoach.CoachReport lastCoachReport = null;
     private MoveCoach.TurnSnapshot pendingCoachSnapshot = null;
-    private String lastBotSummary = "พร้อมเริ่มเกม — ตาของคุณก่อน";
+    private String lastBotSummary = "Ready to start. You move first.";
     private final List<String> moveHistory = new ArrayList<>();
 
     public static class PlacementRecord {
@@ -67,6 +86,7 @@ public class GameController {
 
         player.drawTiles(tilePool);
         bot.drawTiles(tilePool);
+        this.evalHistory.add(new EvalPoint(0, this.playerWinProb, true, "Start"));
     }
 
     public Board getBoard() { return board; }
@@ -84,7 +104,22 @@ public class GameController {
     public void setCoachEnabled(boolean enabled) { this.coachEnabled = enabled; }
     public double getPlayerWinProb() { return playerWinProb; }
     public MoveCoach.CoachReport getLastCoachReport() { return lastCoachReport; }
-    public void setLastCoachReport(MoveCoach.CoachReport report) { this.lastCoachReport = report; }
+    public List<EvalPoint> getEvalHistory() { return evalHistory; }
+
+    private void recordEvalPoint(int turn, double prob, boolean isPlayer, String summary) {
+        evalHistory.add(new EvalPoint(turn, prob, isPlayer, summary));
+    }
+    public void setLastCoachReport(MoveCoach.CoachReport report) {
+        this.lastCoachReport = report;
+        if (report != null) {
+            for (int i = evalHistory.size() - 1; i >= 0; i--) {
+                if (evalHistory.get(i).isPlayerMove && evalHistory.get(i).turn > 0) {
+                    evalHistory.get(i).grade = report.grade;
+                    break;
+                }
+            }
+        }
+    }
     public String getLastBotSummary() { return lastBotSummary; }
     public List<String> getMoveHistory() { return moveHistory; }
     public boolean isMlModelLoaded() { return moveCoach.isMlModelLoaded(); }
@@ -139,6 +174,7 @@ public class GameController {
                 0, 0, bagBefore, player.getScore(), bot.getScore(), turnNumber
         );
         playerWinProb = moveCoach.quickPredictPlayerWinProb(pendingCoachSnapshot);
+        recordEvalPoint(turnNumber, playerWinProb, true, "T" + turnNumber + " You: PASS");
 
         consecutivePasses++;
         addLog("T" + turnNumber + " You: PASS");
@@ -158,7 +194,7 @@ public class GameController {
         int scoreBefore = player.getScore();
         turnNumber++;
 
-        // สร้าง Snapshot ก่อนและหลังลงเพื่อส่งให้ MoveCoach วิเคราะห์บน Background Thread
+        // Snapshot the state before and after the move for MoveCoach to analyze on a background thread
         Board postBoardSnap = MoveCoach.cloneBoard(board);
         Board preBoardSnap = MoveCoach.cloneBoard(board);
         for (PlacementRecord r : currentTurnPlacements) {
@@ -179,13 +215,15 @@ public class GameController {
         playerWinProb = moveCoach.quickPredictPlayerWinProb(pendingCoachSnapshot);
 
         int tilesPlaced = currentTurnPlacements.size();
+        recordEvalPoint(turnNumber, playerWinProb, true,
+        String.format("T%d You: +%d%s", turnNumber, turnScore, tilesPlaced == 8 ? " [BINGO]" : ""));
         player.addScore(turnScore);
         player.drawTiles(tilePool);
         currentTurnPlacements.clear();
         consecutivePasses = 0;
 
-        addLog(String.format("T%d You: PLAY +%d (%d ตัว)%s",
-                turnNumber, turnScore, tilesPlaced, tilesPlaced == 8 ? " [BINGO]" : ""));
+        addLog(String.format("T%d You: PLAY +%d (%s)%s",
+                turnNumber, turnScore, tileCount(tilesPlaced), tilesPlaced == 8 ? " [BINGO]" : ""));
         System.out.println("[OK] Valid equation! Earned +" + turnScore + " points.");
 
         if (!checkAndFinalizeGameOver()) {
@@ -304,11 +342,12 @@ public class GameController {
                         board, bot.getRack(), botPlacements, 2, turnScore, botPlacements.size(),
                         bagBefore, bot.getScore(), player.getScore(), turnNumber
                 );
-
-                lastBotSummary = String.format("Bot ลง +%d pts (%d ตัว)%s",
-                        turnScore, botPlacements.size(), botPlacements.size() == 8 ? " [BINGO!]" : "");
-                addLog(String.format("T%d Bot: PLAY +%d (%d ตัว)%s",
-                        turnNumber, turnScore, botPlacements.size(), botPlacements.size() == 8 ? " [BINGO]" : ""));
+                recordEvalPoint(turnNumber, playerWinProb, false,
+        String.format("T%d Bot: +%d%s", turnNumber, turnScore, botPlacements.size() == 8 ? " [BINGO]" : ""));
+                lastBotSummary = String.format("Bot played %s for +%d points%s",
+                        tileCount(botPlacements.size()), turnScore, botPlacements.size() == 8 ? " [BINGO!]" : "");
+                addLog(String.format("T%d Bot: PLAY +%d (%s)%s",
+                        turnNumber, turnScore, tileCount(botPlacements.size()), botPlacements.size() == 8 ? " [BINGO]" : ""));
 
                 StringBuilder placedStr = new StringBuilder();
                 for (PlacementRecord p : botPlacements) {
@@ -340,14 +379,14 @@ public class GameController {
                             board, keptTiles, new ArrayList<>(), 1, 0, toSwap.size(),
                             bagBefore, bot.getScore(), player.getScore(), turnNumber
                     );
-
+                    recordEvalPoint(turnNumber, playerWinProb, false, "T" + turnNumber + " Bot: SWAP (" + toSwap.size() + ")");
                     System.out.println("Action        : SWAP (" + toSwap.size() + " tiles)");
                     System.out.println("Swapped OUT   : " + formatRack(swappedTiles));
 
                     swapTilesForBot(toSwap);
                     consecutivePasses = 0;
-                    lastBotSummary = String.format("Bot เปลี่ยนเบี้ย (%d ตัว)", toSwap.size());
-                    addLog("T" + turnNumber + " Bot: EXCHANGE (" + toSwap.size() + " ตัว)");
+                    lastBotSummary = "Bot exchanged " + tileCount(toSwap.size());
+                    addLog("T" + turnNumber + " Bot: EXCHANGE (" + tileCount(toSwap.size()) + ")");
                     System.out.println("Rack AFTER    : " + formatRack(bot.getRack()));
                 } else {
                     consecutivePasses++;
@@ -355,7 +394,8 @@ public class GameController {
                             board, bot.getRack(), new ArrayList<>(), 0, 0, 0,
                             bagBefore, bot.getScore(), player.getScore(), turnNumber
                     );
-                    lastBotSummary = "Bot ผ่าน (" + consecutivePasses + "/" + MAX_CONSECUTIVE_PASSES + ")";
+                    recordEvalPoint(turnNumber, playerWinProb, false, "T" + turnNumber + " Bot: PASS");
+                    lastBotSummary = "Bot passed (" + consecutivePasses + " of " + MAX_CONSECUTIVE_PASSES + " passes in a row)";
                     addLog("T" + turnNumber + " Bot: PASS");
                     System.out.println("Action        : PASS (Bag: " + bagBefore + " | Consecutive Passes: "
                             + consecutivePasses + "/" + MAX_CONSECUTIVE_PASSES + ")");
@@ -367,6 +407,10 @@ public class GameController {
         if (!checkAndFinalizeGameOver()) {
             switchTurn();
         }
+    }
+
+    private static String tileCount(int n) {
+        return n + (n == 1 ? " tile" : " tiles");
     }
 
     private void addLog(String entry) {
@@ -435,11 +479,11 @@ public class GameController {
                     botBefore, botRackSum, bot.getScore(), formatRack(bot.getRack())));
         }
 
-        // ล็อก Eval Bar ตามผลแพ้ชนะจริงเมื่อจบเกม
+        // Lock the eval bar to the actual result when the game ends
         if (player.getScore() > bot.getScore()) playerWinProb = 1.0;
         else if (bot.getScore() > player.getScore()) playerWinProb = 0.0;
         else playerWinProb = 0.5;
-
+        recordEvalPoint(turnNumber, playerWinProb, false, "GAME OVER");
         gameOverSummary = sb.toString();
         System.out.println("\n================ GAME OVER ================");
         System.out.println(gameOverSummary);
@@ -498,6 +542,7 @@ public class GameController {
                 1, 0, bagRem, player.getScore(), bot.getScore(), turnNumber
         );
         playerWinProb = moveCoach.quickPredictPlayerWinProb(pendingCoachSnapshot);
+        recordEvalPoint(turnNumber, playerWinProb, true, "T" + turnNumber + " You: SWAP (" + swappedSnap.size() + ")");
 
         List<Tile> tilesToReturn = new ArrayList<>();
         List<Integer> sortedIndices = new ArrayList<>(rackIndices);
@@ -516,8 +561,54 @@ public class GameController {
         }
         tilePool.returnTiles(tilesToReturn);
         consecutivePasses = 0;
-        addLog("T" + turnNumber + " You: EXCHANGE (" + tilesToReturn.size() + " ตัว)");
+        addLog("T" + turnNumber + " You: EXCHANGE (" + tileCount(tilesToReturn.size()) + ")");
         switchTurn();
         return true;
+    }
+
+    public static Map<String, Integer> getTotalTileDistribution() {
+        Map<String, Integer> map = new LinkedHashMap<>();
+        map.put("0", 5);  map.put("1", 6);  map.put("2", 6);  map.put("3", 5);  map.put("4", 5);
+        map.put("5", 4);  map.put("6", 4);  map.put("7", 4);  map.put("8", 4);  map.put("9", 4);
+        map.put("10", 2); map.put("11", 1); map.put("12", 2); map.put("13", 1); map.put("14", 1);
+        map.put("15", 1); map.put("16", 1); map.put("17", 1); map.put("18", 1); map.put("19", 1);
+        map.put("20", 1);
+        map.put("=", 11);
+        map.put("BLANK", 4);
+        map.put("+", 4);  map.put("-", 4);  map.put("x", 4);  map.put("÷", 4);
+        map.put("+/-", 5); map.put("x/÷", 4);
+        return map;
+    }
+
+    /** Returns the unseen tile counts (bag + bot rack) by removing tiles on the board and on the player's rack. */
+    public Map<String, Integer> getUnseenTileCounts() {
+        Map<String, Integer> counts = getTotalTileDistribution();
+
+        // 1. Remove every tile on the board (counted by real faceValue, so blanks are not miscounted)
+        for (int r = 0; r < 15; r++) {
+            for (int c = 0; c < 15; c++) {
+                Tile t = board.getTileAt(r, c);
+                if (t != null) {
+                    decrementTileCount(counts, t);
+                }
+            }
+        }
+
+        // 2. Remove the tiles currently on the player's rack
+        for (Tile t : player.getRack()) {
+            decrementTileCount(counts, t);
+        }
+
+        return counts;
+    }
+
+    private void decrementTileCount(Map<String, Integer> counts, Tile t) {
+        String key;
+        if (t.getType() == Tile.Type.BLANK || t.getFaceValue() == null || t.getFaceValue().isEmpty()) {
+            key = "BLANK";
+        } else {
+            key = t.getFaceValue().replace("×", "x");
+        }
+        counts.computeIfPresent(key, (k, v) -> Math.max(0, v - 1));
     }
 }

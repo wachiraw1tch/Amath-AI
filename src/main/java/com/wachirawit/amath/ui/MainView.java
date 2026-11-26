@@ -18,6 +18,7 @@ import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.Dragboard;
 import javafx.scene.input.TransferMode;
 import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.ColumnConstraints;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
@@ -28,15 +29,52 @@ import javafx.scene.paint.Color;
 import javafx.scene.text.Font;
 import javafx.scene.text.FontWeight;
 import javafx.stage.Stage;
-
+import javafx.scene.canvas.Canvas;
+import javafx.scene.canvas.GraphicsContext;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+
 
 public class MainView extends Application {
 
     private static final double CELL_SIZE = 35.0;
     private static final double EVAL_BAR_HEIGHT = 530.0;
+    private static final double GRAPH_PAD_L = 28.0;
+    private static final double GRAPH_PAD_R = 14.0;
+    private static final double GRAPH_PAD_T = 10.0;
+    private static final double GRAPH_PAD_B = 20.0;
 
+    // Palette: a tournament table with a green board and ivory tiles
+    private static final String TABLE = "#DDE1D9";
+    private static final String PANEL = "#F7F8F4";
+    private static final String INK = "#18211C";
+    private static final String MUTED = "#576159";
+    private static final String RULE = "#C9CFC5";
+    private static final String BOARD = "#1F4D3A";
+    private static final String SQUARE = "#3A6B54";
+    private static final String TILE_FACE = "#FBF5E1";
+    private static final String TILE_EDGE = "#B7A77C";
+    private static final String PLAYER = "#1F4FB2";
+    private static final String BOT = "#B03A22";
+    private static final String TRIPLE_EQ = "#C0392B";
+    private static final String DOUBLE_EQ = "#EDC14A";
+    private static final String TRIPLE_PC = "#2C6AA8";
+    private static final String DOUBLE_PC = "#EE9552";
+
+    // The first installed family wins, so the app looks right on Windows, macOS, and Linux
+    private static final String UI_FONT = pickFont("Segoe UI", "Helvetica Neue", "Noto Sans");
+    private static final String NUM_FONT = pickFont("Franklin Gothic Medium", "Avenir Next", "Libre Franklin", "Segoe UI");
+
+    private enum ButtonKind { PRIMARY, SECONDARY, SELECTED }
+
+    private static String pickFont(String... candidates) {
+        List<String> installed = Font.getFamilies();
+        for (String family : candidates) {
+            if (installed.contains(family)) return family;
+        }
+        return Font.getDefault().getFamily();
+    }
+    private VBox leftPanelContainer;
     private GameController controller;
     private BorderPane root;
     private GridPane gridPane;
@@ -62,27 +100,25 @@ public class MainView extends Application {
         controller = new GameController();
 
         root = new BorderPane();
-        root.setStyle("-fx-background-color: #0F172A;");
+        root.setStyle("-fx-background-color: " + TABLE + ";");
 
-        // Center workspace: Eval Bar + Board + Rack/Actions
+        // Center workspace: win chance bar, board, rack, and actions
         evalBarContainer = new VBox(6);
         evalBarContainer.setAlignment(Pos.CENTER);
+        evalBarContainer.setMinWidth(36);
+        evalBarContainer.setPrefWidth(36);
 
         gridPane = new GridPane();
         gridPane.setHgap(2);
         gridPane.setVgap(2);
         gridPane.setAlignment(Pos.CENTER);
 
-        VBox boardFrame = new VBox(gridPane);
-        boardFrame.setPadding(new Insets(10, 12, 12, 8));
+        VBox boardFrame = new VBox(8, gridPane, createBoardLegend());
+        boardFrame.setPadding(new Insets(8, 12, 9, 8));
         boardFrame.setAlignment(Pos.CENTER);
-        boardFrame.setStyle(
-                "-fx-background-color: #1E293B; -fx-background-radius: 14; " +
-                "-fx-border-color: #334155; -fx-border-radius: 14; -fx-border-width: 1.5; " +
-                "-fx-effect: dropshadow(gaussian, rgba(0,0,0,0.45), 18, 0, 0, 6);"
-        );
+        boardFrame.setStyle("-fx-background-color: " + BOARD + "; -fx-background-radius: 6;");
 
-        HBox boardAndEval = new HBox(14, evalBarContainer, boardFrame);
+        HBox boardAndEval = new HBox(10, evalBarContainer, boardFrame);
         boardAndEval.setAlignment(Pos.CENTER);
 
         bottomDock = new VBox(10);
@@ -90,26 +126,51 @@ public class MainView extends Application {
 
         VBox centerWorkspace = new VBox(12, boardAndEval, bottomDock);
         centerWorkspace.setAlignment(Pos.CENTER);
-        centerWorkspace.setPadding(new Insets(12, 16, 14, 16));
+        centerWorkspace.setPadding(new Insets(10, 12, 10, 12));
 
         ScrollPane centerScroll = new ScrollPane(centerWorkspace);
         centerScroll.setFitToWidth(true);
         centerScroll.setFitToHeight(true);
-        centerScroll.setStyle("-fx-background: #0F172A; -fx-background-color: #0F172A; -fx-border-color: transparent;");
+        centerScroll.setStyle("-fx-background: " + TABLE + "; -fx-background-color: " + TABLE + "; -fx-padding: 0;");
 
         rightPanelContainer = new VBox();
-        rightPanelContainer.setPrefWidth(365);
-        rightPanelContainer.setStyle("-fx-background-color: #1E293B; -fx-border-color: #334155; -fx-border-width: 0 0 0 1;");
+        rightPanelContainer.setPrefWidth(340);
+        rightPanelContainer.setStyle("-fx-background-color: " + PANEL + "; -fx-border-color: " + RULE + "; -fx-border-width: 0 0 0 1;");
 
+        leftPanelContainer = new VBox();
+        leftPanelContainer.setPrefWidth(268);
+        leftPanelContainer.setStyle("-fx-background-color: " + PANEL + "; -fx-border-color: " + RULE + "; -fx-border-width: 0 1 0 0;");
+
+        root.setLeft(leftPanelContainer);
         root.setCenter(centerScroll);
         root.setRight(rightPanelContainer);
 
         refreshUI();
 
-        Scene scene = new Scene(root, 1240, 810);
-        primaryStage.setTitle("A-Math AI Studio v1.0 — Training & Coach Edition");
+        Scene scene = new Scene(root, 1280, 820);
+        primaryStage.setTitle("A-Math Studio");
         primaryStage.setScene(scene);
         primaryStage.show();
+    }
+
+    private HBox createBoardLegend() {
+        HBox legend = new HBox(14,
+                createLegendItem(TRIPLE_EQ, "3E  equation ×3"),
+                createLegendItem(DOUBLE_EQ, "2E  equation ×2"),
+                createLegendItem(TRIPLE_PC, "3P  tile ×3"),
+                createLegendItem(DOUBLE_PC, "2P  tile ×2"));
+        legend.setAlignment(Pos.CENTER);
+        return legend;
+    }
+
+    private HBox createLegendItem(String colorHex, String text) {
+        Region swatch = new Region();
+        swatch.setMinSize(10, 10);
+        swatch.setMaxSize(10, 10);
+        swatch.setStyle("-fx-background-color: " + colorHex + ";");
+        HBox item = new HBox(5, swatch, createText(text, 11, FontWeight.NORMAL, "#E4EDE6"));
+        item.setAlignment(Pos.CENTER_LEFT);
+        return item;
     }
 
     private void startNewGame() {
@@ -129,78 +190,63 @@ public class MainView extends Application {
 
     private void refreshUI() {
         root.setTop(createTopHeader());
+        refreshTileTrackerUI();
         refreshEvalBarUI();
         refreshBoardUI();
         refreshBottomDockUI();
         refreshRightPanelUI();
+        
     }
 
     // =========================================================================
     // TOP HEADER BAR
     // =========================================================================
     private HBox createTopHeader() {
-        HBox header = new HBox(12);
+        HBox header = new HBox(10);
         header.setAlignment(Pos.CENTER_LEFT);
-        header.setPadding(new Insets(10, 18, 10, 18));
-        header.setStyle("-fx-background-color: #1E293B; -fx-border-color: #334155; -fx-border-width: 0 0 1 0;");
+        header.setPadding(new Insets(9, 16, 9, 16));
+        header.setStyle("-fx-background-color: " + PANEL + "; -fx-border-color: " + INK + "; -fx-border-width: 0 0 2 0;");
 
-        Label lblLogo = new Label("A-MATH AI STUDIO");
-        lblLogo.setFont(Font.font("Segoe UI", FontWeight.EXTRA_BOLD, 16));
-        lblLogo.setTextFill(Color.valueOf("#F8FAFC"));
+        Label lblLogo = new Label("A-Math Studio");
+        lblLogo.setFont(Font.font(NUM_FONT, FontWeight.BOLD, 21));
+        lblLogo.setTextFill(Color.valueOf(INK));
+        HBox.setMargin(lblLogo, new Insets(0, 14, 0, 0));
 
-        Label lblVer = createBadge("v1.0", "#38BDF8", "#0C4A6E");
-
-        // Status Pill
         String statusText;
-        String statusFg;
-        String statusBg;
-        if (controller.isGameOver()) {
-            statusText = "● GAME OVER";
-            statusFg = "#60A5FA";
-            statusBg = "#1E3A8A";
-        } else if (isBotThinking) {
-            statusText = "● BOT THINKING...";
-            statusFg = "#FB923C";
-            statusBg = "#7C2D12";
-        } else if (isSwapping) {
-            statusText = "● EXCHANGE MODE";
-            statusFg = "#FACC15";
-            statusBg = "#713F12";
-        } else {
-            statusText = "● YOUR TURN";
-            statusFg = "#34D399";
-            statusBg = "#064E3B";
-        }
-        Label lblStatus = createBadge(statusText, statusFg, statusBg);
+        if (controller.isGameOver()) statusText = "Game over";
+        else if (isBotThinking) statusText = "Bot is thinking...";
+        else if (isSwapping) statusText = "Exchanging tiles";
+        else statusText = "Your turn";
+        Label lblStatus = createText(statusText, 13, FontWeight.BOLD,
+                isBotThinking ? BOT : (controller.isGameOver() ? INK : PLAYER));
+        lblStatus.setMinWidth(125);
 
-        Label lblBag = createBadge("BAG: " + controller.getRemainingTilesCount(), "#CBD5E1", "#334155");
+        Label lblBag = createText("Tiles in bag: " + controller.getRemainingTilesCount(), 13, FontWeight.NORMAL, MUTED);
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
 
         boolean coachOn = controller.isCoachEnabled();
-        Button btnCoachToggle = createStyledButton(
-                coachOn ? "AI Coach: ON" : "AI Coach: OFF",
-                coachOn ? "#0EA5E9" : "#475569", "#FFFFFF", 12
-        );
+        Button btnCoachToggle = createButton(coachOn ? "Coach on" : "Coach off",
+                coachOn ? ButtonKind.SELECTED : ButtonKind.SECONDARY);
         btnCoachToggle.setOnAction(e -> {
             controller.setCoachEnabled(!controller.isCoachEnabled());
             if (!controller.isCoachEnabled()) showBestMoveOverlay = false;
             refreshUI();
         });
 
-        Button btnNewGame = createStyledButton("New Game", "#334155", "#F8FAFC", 12);
+        Button btnNewGame = createButton("New game", ButtonKind.SECONDARY);
         btnNewGame.setOnAction(e -> startNewGame());
 
-        Button btnExit = createStyledButton("Exit", "#475569", "#E2E8F0", 12);
+        Button btnExit = createButton("Exit", ButtonKind.SECONDARY);
         btnExit.setOnAction(e -> Platform.exit());
 
-        header.getChildren().addAll(lblLogo, lblVer, lblStatus, lblBag, spacer, btnCoachToggle, btnNewGame, btnExit);
+        header.getChildren().addAll(lblLogo, lblStatus, lblBag, spacer, btnCoachToggle, btnNewGame, btnExit);
         return header;
     }
 
     // =========================================================================
-    // VERTICAL EVAL BAR (Win Probability from LightGBM)
+    // VERTICAL WIN CHANCE BAR
     // =========================================================================
     private void refreshEvalBarUI() {
         evalBarContainer.getChildren().clear();
@@ -212,53 +258,42 @@ public class MainView extends Application {
         int playerPct = (int) Math.round(controller.getPlayerWinProb() * 100.0);
         int botPct = 100 - playerPct;
 
-        Label lblBotPct = new Label(botPct + "%");
-        lblBotPct.setFont(Font.font("Segoe UI", FontWeight.BOLD, 11));
-        lblBotPct.setTextFill(Color.valueOf("#F87171"));
+        Label lblBotPct = createText(botPct + "%", 12, FontWeight.BOLD, BOT);
 
         double playerHeight = EVAL_BAR_HEIGHT * pWin;
         double botHeight = EVAL_BAR_HEIGHT - playerHeight;
 
-        Region botFill = new Region();
-        botFill.setPrefWidth(22);
-        botFill.setMinHeight(botHeight);
-        botFill.setPrefHeight(botHeight);
-        botFill.setMaxHeight(botHeight);
-        botFill.setStyle("-fx-background-color: linear-gradient(to bottom, #DC2626, #EF4444);");
+        Region botFill = createBarFill(botHeight, BOT);
+        Region playerFill = createBarFill(playerHeight, PLAYER);
 
         Region midLine = new Region();
-        midLine.setPrefSize(22, 1.5);
-        midLine.setStyle("-fx-background-color: #F8FAFC;");
-
-        Region playerFill = new Region();
-        playerFill.setPrefWidth(22);
-        playerFill.setMinHeight(playerHeight);
-        playerFill.setPrefHeight(playerHeight);
-        playerFill.setMaxHeight(playerHeight);
-        playerFill.setStyle("-fx-background-color: linear-gradient(to top, #059669, #10B981);");
+        midLine.setPrefSize(22, 2);
+        midLine.setMaxSize(22, 2);
+        midLine.setStyle("-fx-background-color: #FFFFFF;");
 
         VBox barTrack = new VBox(botFill, playerFill);
-        barTrack.setAlignment(Pos.CENTER);
-        barTrack.setPrefSize(22, EVAL_BAR_HEIGHT);
-        barTrack.setMaxSize(22, EVAL_BAR_HEIGHT);
-        barTrack.setStyle(
-                "-fx-background-color: #0F172A; -fx-border-color: #475569; -fx-border-width: 1.5; " +
-                "-fx-border-radius: 6; -fx-background-radius: 6;"
-        );
+        barTrack.setPrefSize(14, EVAL_BAR_HEIGHT);
+        barTrack.setMaxSize(14, EVAL_BAR_HEIGHT);
 
-        // เส้นขีดกลาง 50%
         StackPane barStack = new StackPane(barTrack, midLine);
         barStack.setAlignment(Pos.CENTER);
 
-        Label lblPlayerPct = new Label(playerPct + "%");
-        lblPlayerPct.setFont(Font.font("Segoe UI", FontWeight.BOLD, 11));
-        lblPlayerPct.setTextFill(Color.valueOf("#34D399"));
+        Label lblPlayerPct = createText(playerPct + "%", 12, FontWeight.BOLD, PLAYER);
 
-        Label lblCaption = new Label("WIN%");
-        lblCaption.setFont(Font.font("Segoe UI", FontWeight.BOLD, 9));
-        lblCaption.setTextFill(Color.valueOf("#64748B"));
+        lblBotPct.setMinWidth(Region.USE_PREF_SIZE);
+        lblPlayerPct.setMinWidth(Region.USE_PREF_SIZE);
 
-        evalBarContainer.getChildren().addAll(lblBotPct, barStack, lblPlayerPct, lblCaption);
+        evalBarContainer.getChildren().addAll(lblBotPct, barStack, lblPlayerPct);
+    }
+
+    private Region createBarFill(double height, String colorHex) {
+        Region fill = new Region();
+        fill.setPrefWidth(14);
+        fill.setMinHeight(height);
+        fill.setPrefHeight(height);
+        fill.setMaxHeight(height);
+        fill.setStyle("-fx-background-color: " + colorHex + ";");
+        return fill;
     }
 
     // =========================================================================
@@ -267,7 +302,7 @@ public class MainView extends Application {
     private void refreshBoardUI() {
         gridPane.getChildren().clear();
 
-        // Map พิกัด Ghost ถ้าผู้เล่นเปิดโหมดดูท่า AI
+        // Map ghost positions when the player is viewing the AI move
         Map<String, MoveCoach.MoveGhost> ghostMap = new HashMap<>();
         if (showBestMoveOverlay && controller.getLastCoachReport() != null) {
             for (MoveCoach.MoveGhost g : controller.getLastCoachReport().bestMoveGhosts) {
@@ -275,21 +310,21 @@ public class MainView extends Application {
             }
         }
 
-        // หัวคอลัมน์ 0-14
+        // Column numbers 0-14
         for (int c = 0; c < 15; c++) {
             Label colLbl = new Label(String.valueOf(c));
-            colLbl.setFont(Font.font("Consolas", FontWeight.BOLD, 10));
-            colLbl.setTextFill(Color.valueOf("#64748B"));
+            colLbl.setFont(Font.font(UI_FONT, FontWeight.NORMAL, 10));
+            colLbl.setTextFill(Color.valueOf("#B9CCBF"));
             colLbl.setPrefWidth(CELL_SIZE);
             colLbl.setAlignment(Pos.CENTER);
             gridPane.add(colLbl, c + 1, 0);
         }
 
         for (int r = 0; r < 15; r++) {
-            // หัวแถว 0-14
+            // Row numbers 0-14
             Label rowLbl = new Label(String.valueOf(r));
-            rowLbl.setFont(Font.font("Consolas", FontWeight.BOLD, 10));
-            rowLbl.setTextFill(Color.valueOf("#64748B"));
+            rowLbl.setFont(Font.font(UI_FONT, FontWeight.NORMAL, 10));
+            rowLbl.setTextFill(Color.valueOf("#B9CCBF"));
             rowLbl.setPrefWidth(18);
             rowLbl.setAlignment(Pos.CENTER_RIGHT);
             gridPane.add(rowLbl, 0, r + 1);
@@ -365,23 +400,17 @@ public class MainView extends Application {
         bottomDock.getChildren().clear();
 
         if (isSwapping) {
-            Label lblSwapHint = new Label("โหมดเปลี่ยนเบี้ย: คลิกเลือกเบี้ยที่ต้องการเปลี่ยน (" +
-                    selectedTilesToSwap.size() + " / สูงสุด " + controller.getMaxSwappableTiles() + " ตัว) แล้วกด Confirm");
-            lblSwapHint.setFont(Font.font("Segoe UI", FontWeight.BOLD, 12));
-            lblSwapHint.setTextFill(Color.valueOf("#FACC15"));
+            Label lblSwapHint = createText(String.format("Select the tiles to exchange (%d selected, up to %d)",
+                    selectedTilesToSwap.size(), controller.getMaxSwappableTiles()), 13, FontWeight.BOLD, INK);
             bottomDock.getChildren().add(lblSwapHint);
         }
 
-        rackBox = new HBox(8);
+        rackBox = new HBox(6);
         rackBox.setAlignment(Pos.CENTER);
-        rackBox.setPadding(new Insets(10, 18, 10, 18));
-        rackBox.setMinHeight(58);
-        rackBox.setMaxWidth(540);
-        rackBox.setStyle(
-                "-fx-background-color: #1E293B; -fx-background-radius: 12; " +
-                "-fx-border-color: " + (isSwapping ? "#FACC15" : "#475569") + "; " +
-                "-fx-border-radius: 12; -fx-border-width: 1.5;"
-        );
+        rackBox.setPadding(new Insets(9, 16, 11, 16));
+        rackBox.setMinHeight(64);
+        rackBox.setMaxWidth(430);
+        rackBox.setStyle(tileStyle(isSwapping ? "#8A6A12" : "#7A5C3E", "#513B26", 6));
 
         rackBox.setOnMouseClicked(e -> {
             if (canInteract() && !isSwapping && selectedBoardRow != null && selectedBoardCol != null) {
@@ -426,11 +455,8 @@ public class MainView extends Application {
             });
 
             if (isSwapping && selectedTilesToSwap.contains(index)) {
-                tileUI.setStyle(
-                        "-fx-background-color: #FEF08A; -fx-background-radius: 7; " +
-                        "-fx-border-color: #EF4444; -fx-border-radius: 7; -fx-border-width: 3;"
-                );
-                tileUI.setTranslateY(-5);
+                tileUI.setStyle(tileStyle("#FFE27A", "#9A7400", 4));
+                tileUI.setTranslateY(-7);
             }
 
             tileUI.setOnDragDetected(e -> {
@@ -471,20 +497,18 @@ public class MainView extends Application {
             rackBox.getChildren().add(tileUI);
         }
 
-        // Action Toolbar ใต้แร็ค
-        HBox actionBar = new HBox(10);
+        // Action buttons under the rack
+        HBox actionBar = new HBox(8);
         actionBar.setAlignment(Pos.CENTER);
 
-        Button btnSubmit = createStyledButton("✓ Submit Equation", "#10B981", "#FFFFFF", 13);
-        Button btnSwap = createStyledButton(
-                isSwapping ? "✓ Confirm Swap" : "⇄ Exchange",
-                isSwapping ? "#10B981" : "#F59E0B",
-                isSwapping ? "#FFFFFF" : "#1E293B", 12
+        Button btnSubmit = createButton("Play equation", ButtonKind.PRIMARY);
+        Button btnSwap = createButton(
+                isSwapping ? (selectedTilesToSwap.isEmpty() ? "Cancel exchange" : "Confirm exchange") : "Exchange",
+                isSwapping ? ButtonKind.SELECTED : ButtonKind.SECONDARY
         );
-        Button btnShuffle = createStyledButton("⇋ Shuffle", "#475569", "#F8FAFC", 12);
-        Button btnRecall = createStyledButton("↓ Recall", "#EF4444", "#FFFFFF", 12);
-        Button btnPass = createStyledButton("➔ Pass", "#334155", "#CBD5E1", 12);
-
+        Button btnShuffle = createButton("Shuffle", ButtonKind.SECONDARY);
+        Button btnRecall = createButton("Recall tiles", ButtonKind.SECONDARY);
+        Button btnPass = createButton("Pass turn", ButtonKind.SECONDARY);
         btnSubmit.setOnAction(e -> handleSubmitAction());
         btnSwap.setOnAction(e -> handleSwapAction());
         btnShuffle.setOnAction(e -> {
@@ -517,204 +541,401 @@ public class MainView extends Application {
     }
 
     // =========================================================================
-    // RIGHT PANEL: SCOREBOARD + AI COACH FEEDBACK + MOVE LOG
+    // RIGHT PANEL: SCORE SHEET + WIN CHANCE + COACH + MOVE HISTORY
     // =========================================================================
     private void refreshRightPanelUI() {
         rightPanelContainer.getChildren().clear();
 
-        VBox content = new VBox(14);
+        VBox content = new VBox(12);
         content.setPadding(new Insets(16));
 
-        // 1. Scoreboard Card
-        VBox scoreCard = new VBox(10);
-        scoreCard.setPadding(new Insets(14));
-        scoreCard.setStyle("-fx-background-color: #0F172A; -fx-background-radius: 12; -fx-border-color: #334155; -fx-border-radius: 12;");
-
+        // 1. Score
         int diff = controller.getPlayer().getScore() - controller.getBot().getScore();
-        String diffText = (diff == 0) ? "TIED" : String.format("%+d", diff);
-        String diffColor = (diff > 0) ? "#34D399" : (diff < 0 ? "#F87171" : "#94A3B8");
+        String diffText = (diff == 0) ? "Scores are level"
+                : (diff > 0 ? "You lead by " + diff : "Bot leads by " + (-diff));
 
-        HBox scoreHeader = new HBox();
-        scoreHeader.setAlignment(Pos.CENTER_LEFT);
-        Label lblScoreTitle = new Label("SCOREBOARD");
-        lblScoreTitle.setFont(Font.font("Segoe UI", FontWeight.BOLD, 11));
-        lblScoreTitle.setTextFill(Color.valueOf("#94A3B8"));
-        Region sp = new Region();
-        HBox.setHgrow(sp, Priority.ALWAYS);
-        Label lblDiff = new Label("Spread: " + diffText);
-        lblDiff.setFont(Font.font("Segoe UI", FontWeight.BOLD, 12));
-        lblDiff.setTextFill(Color.valueOf(diffColor));
-        scoreHeader.getChildren().addAll(lblScoreTitle, sp, lblDiff);
-
-        HBox scoreTiles = new HBox(10);
-        VBox pBox = createMiniScoreCard("YOU", controller.getPlayer().getScore(),
-                controller.isPlayerTurn() && !controller.isGameOver(), "#10B981");
-        VBox bBox = createMiniScoreCard("BOT (V1)", controller.getBot().getScore(),
-                !controller.isPlayerTurn() && !controller.isGameOver(), "#F97316");
+        VBox pBox = createScoreColumn("You", controller.getPlayer().getScore(),
+                controller.isPlayerTurn() && !controller.isGameOver(), PLAYER);
+        VBox bBox = createScoreColumn("Bot", controller.getBot().getScore(),
+                !controller.isPlayerTurn() && !controller.isGameOver(), BOT);
+        pBox.setPrefWidth(150);
+        bBox.setPrefWidth(150);
         HBox.setHgrow(pBox, Priority.ALWAYS);
         HBox.setHgrow(bBox, Priority.ALWAYS);
-        scoreTiles.getChildren().addAll(pBox, bBox);
+        HBox scores = new HBox(8, pBox, bBox);
 
-        Label lblLastBot = new Label(controller.getLastBotSummary());
-        lblLastBot.setFont(Font.font("Segoe UI", FontWeight.NORMAL, 11));
-        lblLastBot.setTextFill(Color.valueOf("#94A3B8"));
-        lblLastBot.setWrapText(true);
+        Label lblDiff = createText(diffText, 13, FontWeight.BOLD, INK);
+        Label lblLastBot = createWrappedText(controller.getLastBotSummary(), MUTED);
+        VBox scoreSection = new VBox(6, scores, lblDiff, lblLastBot);
 
-        scoreCard.getChildren().addAll(scoreHeader, scoreTiles, lblLastBot);
-
-        // 2. AI Coach Card
-        VBox coachCard = createCoachCard();
-
-        // 3. Move History Card
-        VBox historyCard = new VBox(8);
-        historyCard.setPadding(new Insets(12));
-        historyCard.setStyle("-fx-background-color: #0F172A; -fx-background-radius: 12; -fx-border-color: #334155; -fx-border-radius: 12;");
-
-        Label lblHistTitle = new Label("MOVE HISTORY");
-        lblHistTitle.setFont(Font.font("Segoe UI", FontWeight.BOLD, 11));
-        lblHistTitle.setTextFill(Color.valueOf("#94A3B8"));
-
-        VBox logLines = new VBox(4);
+        // 2. Move history
+        VBox logLines = new VBox();
         List<String> history = controller.getMoveHistory();
         if (history.isEmpty()) {
-            Label emptyLbl = new Label("ยังไม่มีประวัติการเดิน");
-            emptyLbl.setFont(Font.font("Segoe UI", FontWeight.NORMAL, 11));
-            emptyLbl.setTextFill(Color.valueOf("#64748B"));
-            logLines.getChildren().add(emptyLbl);
+            logLines.getChildren().add(createWrappedText("No moves yet. Your first move will appear here.", MUTED));
         } else {
             for (String line : history) {
-                Label l = new Label(line);
-                l.setFont(Font.font("Consolas", FontWeight.NORMAL, 11));
-                l.setTextFill(Color.valueOf(line.contains("You:") ? "#A7F3D0" : "#FDBA74"));
+                Label l = createText(line, 12, FontWeight.NORMAL, INK);
+                l.setMaxWidth(Double.MAX_VALUE);
+                l.setPadding(new Insets(4, 0, 4, 8));
+                l.setStyle("-fx-border-color: transparent transparent " + RULE + " " +
+                        (line.contains("You:") ? PLAYER : BOT) + "; -fx-border-width: 0 0 1 3;");
                 logLines.getChildren().add(l);
             }
         }
 
         ScrollPane logScroll = new ScrollPane(logLines);
         logScroll.setFitToWidth(true);
-        logScroll.setPrefHeight(135);
-        logScroll.setStyle("-fx-background: #0F172A; -fx-background-color: #0F172A; -fx-border-color: transparent;");
+        logScroll.setPrefHeight(140);
+        logScroll.setMinHeight(140);
+        logScroll.setStyle("-fx-background: " + PANEL + "; -fx-background-color: " + PANEL + "; -fx-padding: 0;");
 
-        historyCard.getChildren().addAll(lblHistTitle, logScroll);
+        VBox historySection = new VBox(8, createText("Move history", 14, FontWeight.BOLD, INK), logScroll);
 
-        content.getChildren().addAll(scoreCard, coachCard, historyCard);
+        content.getChildren().addAll(
+                scoreSection, createDivider(),
+                createEvalGraphSection(), createDivider(),
+                createCoachSection(), createDivider(),
+                historySection
+        );
 
-        ScrollPane panelScroll = new ScrollPane(content);
-        panelScroll.setFitToWidth(true);
-        panelScroll.setStyle("-fx-background: #1E293B; -fx-background-color: #1E293B; -fx-border-color: transparent;");
-        VBox.setVgrow(panelScroll, Priority.ALWAYS);
-
-        rightPanelContainer.getChildren().add(panelScroll);
+        rightPanelContainer.getChildren().add(createPanelScroll(content));
     }
 
-    private VBox createCoachCard() {
-        VBox card = new VBox(10);
-        card.setPadding(new Insets(14));
-        card.setStyle("-fx-background-color: #0F172A; -fx-background-radius: 12; -fx-border-color: #334155; -fx-border-radius: 12;");
-
-        HBox header = new HBox(8);
-        header.setAlignment(Pos.CENTER_LEFT);
-        Label lblTitle = new Label("AI COACH ANALYSIS");
-        lblTitle.setFont(Font.font("Segoe UI", FontWeight.BOLD, 11));
-        lblTitle.setTextFill(Color.valueOf("#38BDF8"));
+    private VBox createCoachSection() {
+        VBox section = new VBox(8);
 
         Region sp = new Region();
         HBox.setHgrow(sp, Priority.ALWAYS);
-        Label lblMl = createBadge(controller.isMlModelLoaded() ? "LightGBM Ready" : "Heuristic Eval",
-                "#94A3B8", "#1E293B");
-        header.getChildren().addAll(lblTitle, sp, lblMl);
-        card.getChildren().add(header);
+        Label lblMl = createText(controller.isMlModelLoaded() ? "LightGBM model" : "Heuristic estimate",
+                11, FontWeight.NORMAL, MUTED);
+        HBox header = new HBox(8, createText("Coach", 14, FontWeight.BOLD, INK), sp, lblMl);
+        header.setAlignment(Pos.BASELINE_LEFT);
+        section.getChildren().add(header);
 
         if (!controller.isCoachEnabled()) {
-            Label lblOff = new Label("โหมดโค้ชถูกปิดอยู่ (Tournament Mode)\nกดปุ่ม \"AI Coach: OFF\" ด้านบนเพื่อเปิดคำแนะนำได้ตลอดเวลา");
-            lblOff.setFont(Font.font("Segoe UI", FontWeight.NORMAL, 12));
-            lblOff.setTextFill(Color.valueOf("#64748B"));
-            lblOff.setWrapText(true);
-            card.getChildren().add(lblOff);
-            return card;
+            section.getChildren().add(createWrappedText(
+                    "The coach is off for tournament play. Select \"Coach off\" at the top to turn it back on.", MUTED));
+            return section;
         }
 
         if (isCoachAnalyzing) {
-            Label lblWait = new Label("กำลังวิเคราะห์ตาเดินของคุณเทียบกับ AI...");
-            lblWait.setFont(Font.font("Segoe UI", FontWeight.BOLD, 12));
-            lblWait.setTextFill(Color.valueOf("#38BDF8"));
-            card.getChildren().add(lblWait);
-            return card;
+            section.getChildren().add(createWrappedText("Comparing your move with the AI's best move...", INK));
+            return section;
         }
 
         MoveCoach.CoachReport report = controller.getLastCoachReport();
         if (report == null) {
-            Label lblReady = new Label("ลงสมการ เปลี่ยนเบี้ย หรือผ่านตาแรกได้เลย — โค้ชจะประเมินเกรด, โอกาสชนะที่เปลี่ยน และชี้ท่าที่ดีที่สุดให้ทุกเทิร์น");
-            lblReady.setFont(Font.font("Segoe UI", FontWeight.NORMAL, 12));
-            lblReady.setTextFill(Color.valueOf("#94A3B8"));
-            lblReady.setWrapText(true);
-            card.getChildren().add(lblReady);
-            return card;
+            section.getChildren().add(createWrappedText(
+                    "Play, exchange, or pass. After each turn, the coach grades your move, " +
+                    "shows how your win chance changed, and suggests the best move.", MUTED));
+            return section;
         }
 
-        // Grade Banner + Win% Delta
-        HBox gradeRow = new HBox(8);
-        gradeRow.setAlignment(Pos.CENTER_LEFT);
-        Label lblGrade = createBadge(report.grade.label, report.grade.colorHex, report.grade.bgHex);
-        lblGrade.setFont(Font.font("Segoe UI", FontWeight.EXTRA_BOLD, 12));
+        // Grade and change in win chance
+        Label lblGrade = createText(report.grade.label, 13, FontWeight.BOLD, report.grade.colorHex);
+        lblGrade.setStyle("-fx-background-color: " + report.grade.bgHex + "; -fx-background-radius: 3; -fx-padding: 4 10;");
 
-        String deltaStr = String.format("%+.1f%% Win%%", report.winProbDeltaPct);
-        String deltaColor = (report.winProbDeltaPct >= -1.5) ? "#34D399"
-                : (report.winProbDeltaPct >= -7.0 ? "#FBBF24" : "#F87171");
-        Label lblDelta = new Label(deltaStr);
-        lblDelta.setFont(Font.font("Segoe UI", FontWeight.BOLD, 12));
-        lblDelta.setTextFill(Color.valueOf(deltaColor));
+        String deltaStr = String.format("%+.1f%% win chance", report.winProbDeltaPct);
+        String deltaColor = (report.winProbDeltaPct >= -1.5) ? "#1D6B45"
+                : (report.winProbDeltaPct >= -7.0 ? "#8A5A00" : "#A3271B");
 
         Region sp2 = new Region();
         HBox.setHgrow(sp2, Priority.ALWAYS);
-        gradeRow.getChildren().addAll(lblGrade, sp2, lblDelta);
+        HBox gradeRow = new HBox(8, lblGrade, sp2, createText(deltaStr, 13, FontWeight.BOLD, deltaColor));
+        gradeRow.setAlignment(Pos.CENTER_LEFT);
 
-        // Your Move vs AI Best Box
-        VBox cmpBox = new VBox(5);
-        cmpBox.setPadding(new Insets(10));
-        cmpBox.setStyle("-fx-background-color: #1E293B; -fx-background-radius: 8;");
+        // Your move compared with the AI's best move
+        GridPane compare = new GridPane();
+        compare.setHgap(10);
+        compare.setVgap(5);
+        compare.add(createText("You", 12, FontWeight.BOLD, PLAYER), 0, 0);
+        compare.add(createWrappedText(report.playerSummary, INK), 1, 0);
+        compare.add(createText("AI best", 12, FontWeight.BOLD, INK), 0, 1);
+        compare.add(createWrappedText(report.bestSummary, INK), 1, 1);
+        ColumnConstraints nameCol = new ColumnConstraints();
+        nameCol.setMinWidth(52);
+        ColumnConstraints moveCol = new ColumnConstraints();
+        moveCol.setHgrow(Priority.ALWAYS);
+        compare.getColumnConstraints().addAll(nameCol, moveCol);
 
-        Label lblYou = new Label("You : " + report.playerSummary);
-        lblYou.setFont(Font.font("Segoe UI", FontWeight.BOLD, 12));
-        lblYou.setTextFill(Color.valueOf("#F8FAFC"));
-
-        Label lblBest = new Label("AI  : " + report.bestSummary);
-        lblBest.setFont(Font.font("Segoe UI", FontWeight.BOLD, 12));
-        lblBest.setTextFill(Color.valueOf("#38BDF8"));
-
-        cmpBox.getChildren().addAll(lblYou, lblBest);
-
-        // Coaching Reasons
-        VBox reasonsBox = new VBox(6);
+        VBox reasonsBox = new VBox(5);
         for (String r : report.reasons) {
-            Label lblR = new Label("• " + r);
-            lblR.setFont(Font.font("Segoe UI", FontWeight.NORMAL, 12));
-            lblR.setTextFill(Color.valueOf("#CBD5E1"));
-            lblR.setWrapText(true);
-            reasonsBox.getChildren().add(lblR);
+            reasonsBox.getChildren().add(createWrappedText(r, MUTED));
         }
 
-        card.getChildren().addAll(gradeRow, cmpBox, reasonsBox);
+        section.getChildren().addAll(gradeRow, compare, reasonsBox);
 
-        // ปุ่มเปิด/ปิด Highlight ท่า AI บนกระดาน
+        // Show or hide the AI move on the board
         if (!report.bestMoveGhosts.isEmpty()) {
-            Button btnShowBest = createStyledButton(
-                    showBestMoveOverlay ? "✕ Hide AI Move Overlay" : "👁 Show AI Best Move on Board",
-                    showBestMoveOverlay ? "#0284C7" : "#1E293B",
-                    "#38BDF8", 11
+            Button btnShowBest = createButton(
+                    showBestMoveOverlay ? "Hide best move" : "Show best move on board",
+                    showBestMoveOverlay ? ButtonKind.SELECTED : ButtonKind.SECONDARY
             );
             btnShowBest.setMaxWidth(Double.MAX_VALUE);
-            btnShowBest.setStyle(btnShowBest.getStyle() + " -fx-border-color: #38BDF8; -fx-border-radius: 6;");
             btnShowBest.setDisable(isBotThinking);
             btnShowBest.setOnAction(e -> {
                 showBestMoveOverlay = !showBestMoveOverlay;
                 refreshBoardUI();
                 refreshRightPanelUI();
             });
-            card.getChildren().add(btnShowBest);
+            section.getChildren().add(btnShowBest);
         }
 
-        return card;
+        return section;
+    }
+
+    // =========================================================================
+    // WIN CHANCE GRAPH (interactive canvas)
+    // =========================================================================
+    private VBox createEvalGraphSection() {
+        List<GameController.EvalPoint> history = controller.getEvalHistory();
+        int latestIdx = history.isEmpty() ? -1 : history.size() - 1;
+        GameController.EvalPoint latest = latestIdx >= 0 ? history.get(latestIdx) : null;
+
+        Label lblTitle = createText("Your win chance", 14, FontWeight.BOLD, INK);
+        Label lblCurrentPct = createText(formatWinPct(latest), 14, FontWeight.BOLD, winPctColor(latest));
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox headerRow = new HBox(8, lblTitle, spacer, lblCurrentPct);
+        headerRow.setAlignment(Pos.BASELINE_LEFT);
+
+        Label lblHoverInfo = createText(formatPointInfo(history, latestIdx), 11, FontWeight.NORMAL, MUTED);
+        lblHoverInfo.setWrapText(true);
+        lblHoverInfo.setMinHeight(Region.USE_PREF_SIZE);
+
+        Canvas canvas = new Canvas(300, 140);
+        canvas.setCursor(Cursor.CROSSHAIR);
+        drawEvalGraph(canvas, history, -1);
+
+        canvas.setOnMouseMoved(e -> {
+            if (history.size() <= 1) return;
+            double plotW = canvas.getWidth() - GRAPH_PAD_L - GRAPH_PAD_R;
+            double ratio = Math.max(0.0, Math.min(1.0, (e.getX() - GRAPH_PAD_L) / plotW));
+            int idx = (int) Math.round(ratio * (history.size() - 1));
+            GameController.EvalPoint pt = history.get(idx);
+
+            drawEvalGraph(canvas, history, idx);
+            lblCurrentPct.setText(formatWinPct(pt));
+            lblCurrentPct.setTextFill(Color.valueOf(winPctColor(pt)));
+            lblHoverInfo.setText(formatPointInfo(history, idx));
+        });
+
+        canvas.setOnMouseExited(e -> {
+            drawEvalGraph(canvas, history, -1);
+            lblCurrentPct.setText(formatWinPct(latest));
+            lblCurrentPct.setTextFill(Color.valueOf(winPctColor(latest)));
+            lblHoverInfo.setText(formatPointInfo(history, latestIdx));
+        });
+
+        return new VBox(5, headerRow, lblHoverInfo, canvas);
+    }
+
+    private String formatWinPct(GameController.EvalPoint pt) {
+        if (pt == null) return "50.0%";
+        return String.format("%.1f%%", pt.playerWinProb * 100.0);
+    }
+    private String winPctColor(GameController.EvalPoint pt) {
+        if (pt == null) return MUTED;
+        if (pt.playerWinProb > 0.505) return PLAYER;
+        if (pt.playerWinProb < 0.495) return BOT;
+        return MUTED;
+    }
+
+    private String formatPointInfo(List<GameController.EvalPoint> history, int idx) {
+        if (history == null || idx < 0 || idx >= history.size()) return "Start of game";
+        GameController.EvalPoint pt = history.get(idx);
+        if (pt.turn == 0) {
+            return "Opening advantage (moving first)";
+        }
+
+        StringBuilder sb = new StringBuilder(pt.summary);
+        if (idx > 0) {
+            double deltaPct = (pt.playerWinProb - history.get(idx - 1).playerWinProb) * 100.0;
+            sb.append(String.format(" (%+.1f%%)", deltaPct));
+        }
+        if (pt.grade != null) {
+            sb.append(" • ").append(pt.grade.label);
+        }
+        return sb.toString();
+    }
+
+    private void drawEvalGraph(Canvas canvas, List<GameController.EvalPoint> history, int hoverIdx) {
+        GraphicsContext gc = canvas.getGraphicsContext2D();
+        double w = canvas.getWidth();
+        double h = canvas.getHeight();
+
+        double padL = GRAPH_PAD_L, padR = GRAPH_PAD_R, padT = GRAPH_PAD_T, padB = GRAPH_PAD_B;
+        double plotW = w - padL - padR;
+        double plotH = h - padT - padB;
+        double midY = padT + plotH / 2.0;
+
+        gc.clearRect(0, 0, w, h);
+
+        // Plot background
+        gc.setFill(Color.WHITE);
+        gc.fillRect(padL, padT, plotW, plotH);
+
+        // Horizontal dashed gridlines at 75% and 25%
+        gc.save();
+        gc.setStroke(Color.valueOf("#E3E7E0"));
+        gc.setLineWidth(1.0);
+        gc.setLineDashes(3, 3);
+        double y75 = padT + plotH * 0.25;
+        double y25 = padT + plotH * 0.75;
+        gc.strokeLine(padL, y75, padL + plotW, y75);
+        gc.strokeLine(padL, y25, padL + plotW, y25);
+        gc.restore();
+
+        // Y-axis labels (100 / 75 / 50 / 25 / 0), right-aligned cleanly
+        gc.save();
+        gc.setFill(Color.valueOf(MUTED));
+        gc.setFont(Font.font(UI_FONT, FontWeight.NORMAL, 9));
+        gc.setTextAlign(javafx.scene.text.TextAlignment.RIGHT);
+        gc.fillText("100", padL - 4, padT + 4);
+        gc.fillText("75",  padL - 4, y75 + 3);
+        gc.fillText("50",  padL - 4, midY + 3);
+        gc.fillText("25",  padL - 4, y25 + 3);
+        gc.fillText("0",   padL - 4, padT + plotH + 2);
+        gc.restore();
+
+        if (history == null || history.isEmpty()) {
+            gc.setStroke(Color.valueOf(RULE));
+            gc.setLineWidth(1.0);
+            gc.strokeRect(padL, padT, plotW, plotH);
+            return;
+        }
+
+        int n = history.size();
+        double[] xs;
+        double[] ys;
+
+        if (n == 1) {
+            double y0 = padT + (1.0 - history.get(0).playerWinProb) * plotH;
+            xs = new double[]{padL, padL + plotW};
+            ys = new double[]{y0, y0};
+        } else {
+            xs = new double[n];
+            ys = new double[n];
+            for (int i = 0; i < n; i++) {
+                xs[i] = padL + (plotW * i) / (n - 1);
+                double p = Math.max(0.0, Math.min(1.0, history.get(i).playerWinProb));
+                ys[i] = padT + (1.0 - p) * plotH;
+            }
+        }
+
+        // 1. Shaded advantage areas
+        fillAdvantage(gc, xs, ys, midY, padL, padT, plotW, plotH / 2.0, Color.valueOf(PLAYER));
+        fillAdvantage(gc, xs, ys, midY, padL, midY, plotW, plotH / 2.0, Color.valueOf(BOT));
+
+        // 2. Subtle vertical turn ticks & X-axis labels
+        if (n > 1) {
+            gc.save();
+            gc.setFont(Font.font(UI_FONT, FontWeight.NORMAL, 9));
+            gc.setTextAlign(javafx.scene.text.TextAlignment.CENTER);
+            double lastLabelX = -100.0;
+
+            for (int i = 0; i < n; i++) {
+                // Light vertical tick line for every turn when sparse enough
+                if (i > 0 && i < n - 1 && (plotW / (n - 1)) >= 14.0) {
+                    gc.setStroke(Color.valueOf("#EEF1EC"));
+                    gc.setLineWidth(1.0);
+                    gc.strokeLine(xs[i], padT, xs[i], padT + plotH);
+                }
+
+                // Draw X-axis turn labels without overlapping
+                boolean isFirst = (i == 0);
+                boolean isLast = (i == n - 1);
+                boolean fitsSpacing = (xs[i] - lastLabelX >= 32.0) && (isLast || (xs[n - 1] - xs[i] >= 28.0));
+
+                if (isFirst || isLast || fitsSpacing) {
+                    gc.setFill(Color.valueOf(MUTED));
+                    String lbl = (history.get(i).turn == 0) ? "Start" : ("T" + history.get(i).turn);
+                    // Clamp edge labels slightly inward so they don't clip
+                    double labelX = isFirst ? Math.max(padL + 8, xs[i]) : (isLast ? Math.min(padL + plotW - 6, xs[i]) : xs[i]);
+                    gc.fillText(lbl, labelX, padT + plotH + 13);
+                    lastLabelX = xs[i];
+                }
+            }
+            gc.restore();
+        }
+
+        // 3. The 50% equilibrium line
+        gc.setStroke(Color.valueOf("#9AA398"));
+        gc.setLineWidth(1.0);
+        gc.strokeLine(padL, midY, padL + plotW, midY);
+
+        // 4. Hover vertical guide line (drawn BEHIND the line & dots)
+        if (hoverIdx >= 0 && hoverIdx < n && n > 1) {
+            gc.save();
+            gc.setStroke(Color.valueOf(MUTED));
+            gc.setLineWidth(1.0);
+            gc.setLineDashes(3, 2);
+            gc.strokeLine(xs[hoverIdx], padT, xs[hoverIdx], padT + plotH);
+            gc.restore();
+        }
+
+        // 5. Win chance curve
+        gc.setStroke(Color.valueOf(INK));
+        gc.setLineWidth(2.0);
+        gc.beginPath();
+        gc.moveTo(xs[0], ys[0]);
+        for (int i = 1; i < xs.length; i++) gc.lineTo(xs[i], ys[i]);
+        gc.stroke();
+
+        // 6. Plot markers for EVERY turn (graded turns stand out, bot/ungraded turns stay neat)
+        if (n > 1) {
+            for (int i = 0; i < n; i++) {
+                GameController.EvalPoint pt = history.get(i);
+                boolean isHovered = (i == hoverIdx);
+                boolean isLatest = (i == n - 1);
+
+                // Focus halo on hover or latest point
+                if (isHovered || (hoverIdx < 0 && isLatest)) {
+                    double haloR = isHovered ? 7.0 : 5.5;
+                    Color haloColor = Color.valueOf(pt.isPlayerMove ? PLAYER : BOT).deriveColor(0, 1, 1, 0.22);
+                    gc.setFill(haloColor);
+                    gc.fillOval(xs[i] - haloR, ys[i] - haloR, haloR * 2, haloR * 2);
+                }
+
+                if (pt.grade != null) {
+                    double r = isHovered ? 5.0 : 3.6;
+                    gc.setFill(Color.valueOf(pt.grade.colorHex));
+                    gc.fillOval(xs[i] - r, ys[i] - r, r * 2, r * 2);
+                    gc.setStroke(Color.valueOf(INK));
+                    gc.setLineWidth(isHovered ? 1.5 : 1.0);
+                    gc.strokeOval(xs[i] - r, ys[i] - r, r * 2, r * 2);
+                } else if (i > 0) {
+                    // Bot moves or ungraded moves: hollow white dot with colored rim
+                    double r = isHovered ? 4.2 : (isLatest ? 3.2 : 2.5);
+                    gc.setFill(Color.WHITE);
+                    gc.fillOval(xs[i] - r, ys[i] - r, r * 2, r * 2);
+                    gc.setStroke(Color.valueOf(pt.isPlayerMove ? PLAYER : BOT));
+                    gc.setLineWidth(isHovered ? 1.8 : 1.3);
+                    gc.strokeOval(xs[i] - r, ys[i] - r, r * 2, r * 2);
+                }
+            }
+        }
+
+        // 7. Crisp outer border around plot area
+        gc.setStroke(Color.valueOf(RULE));
+        gc.setLineWidth(1.0);
+        gc.strokeRect(padL, padT, plotW, plotH);
+    }
+    private void fillAdvantage(GraphicsContext gc, double[] xs, double[] ys, double midY,
+                               double x, double y, double width, double height, Color color) {
+        gc.save();
+        gc.beginPath();
+        gc.rect(x, y, width, height);
+        gc.clip();
+        gc.beginPath();
+        gc.moveTo(xs[0], midY);
+        for (int i = 0; i < xs.length; i++) gc.lineTo(xs[i], ys[i]);
+        gc.lineTo(xs[xs.length - 1], midY);
+        gc.closePath();
+        gc.setFill(color.deriveColor(0, 1, 1, 0.28));
+        gc.fill();
+        gc.restore();
     }
 
     // =========================================================================
@@ -722,7 +943,7 @@ public class MainView extends Application {
     // =========================================================================
     private void handleSubmitAction() {
         if (controller.getCurrentTurnPlacements().isEmpty()) {
-            showWarningAlert("No Tiles Placed", "กรุณาวางเบี้ยลงบนกระดานก่อนกด Submit");
+            showWarningAlert("No tiles placed", "Place at least one tile on the board, then select Play equation.");
             return;
         }
 
@@ -769,7 +990,7 @@ public class MainView extends Application {
                 record.tile.setChosenValue(null);
             }
             showWarningAlert("Invalid Equation",
-                    "สมการไม่ถูกต้องตามหลักคณิตศาสตร์หรือผิดกติกาการวางเบี้ย กรุณาตรวจสอบอีกครั้ง");
+                    "The math doesn't work out, or a tile placement breaks the rules. Check your tiles and try again.");
         }
     }
 
@@ -779,8 +1000,8 @@ public class MainView extends Application {
         if (!isSwapping) {
             if (!controller.canSwap()) {
                 showWarningAlert("Cannot Exchange Tiles",
-                        "ไม่สามารถเปลี่ยนเบี้ยได้ เนื่องจากเบี้ยในถุงเหลือน้อยกว่า "
-                                + GameController.MIN_BAG_TO_SWAP + " ตัว (ปัจจุบันเหลือ " + bagRem + " ตัว)");
+                        "You can only exchange when the bag has at least "
+                                + GameController.MIN_BAG_TO_SWAP + " tiles. Tiles in the bag now: " + bagRem + ".");
                 return;
             }
             isSwapping = true;
@@ -797,9 +1018,9 @@ public class MainView extends Application {
             int maxAllowed = controller.getMaxSwappableTiles();
             if (selectedTilesToSwap.size() > maxAllowed) {
                 showWarningAlert("Too Many Tiles Selected",
-                        "คุณเลือกเปลี่ยน " + selectedTilesToSwap.size()
-                                + " ตัว แต่ในถุงเหลือเพียง " + bagRem
-                                + " ตัว (เลือกได้สูงสุด " + maxAllowed + " ตัว)");
+                        "Tiles selected: " + selectedTilesToSwap.size()
+                                + ". Tiles in the bag: " + bagRem
+                                + ". You can exchange up to " + maxAllowed + ".");
                 return;
             }
 
@@ -809,7 +1030,7 @@ public class MainView extends Application {
                 selectedTilesToSwap.clear();
                 onPlayerTurnCompleted();
             } else {
-                showWarningAlert("Cannot Exchange Tiles", "ไม่สามารถเปลี่ยนเบี้ยในตานี้ได้");
+                showWarningAlert("Cannot Exchange Tiles", "Tiles can't be exchanged this turn.");
             }
         }
     }
@@ -832,7 +1053,7 @@ public class MainView extends Application {
 
         Thread worker = new Thread(() -> {
             try {
-                // ขั้นตอน 1: โค้ชวิเคราะห์ตาผู้เล่นบนกระดานจำลอง
+                // Step 1: the coach analyzes the player's turn on a board snapshot
                 if (runCoach) {
                     MoveCoach.CoachReport report = controller.analyzeSnapshot(snap);
                     Platform.runLater(() -> {
@@ -843,7 +1064,7 @@ public class MainView extends Application {
                     });
                 }
 
-                // ขั้นตอน 2: บอทคิดและเดินตาของตัวเอง (ไม่บล็อกหน้าจอ)
+                // Step 2: the bot takes its turn without blocking the UI
                 if (shouldRunBot) {
                     Thread.sleep(250);
                     if (sessionCounter.get() != mySession) return;
@@ -882,78 +1103,73 @@ public class MainView extends Application {
         cell.setPrefSize(CELL_SIZE, CELL_SIZE);
 
         if (tile != null) {
-            String bgColor = "#FEF3C7";
-            String borderColor = "#D97706";
-            String borderWidth = "1.5";
+            String face = TILE_FACE;
+            String edge = TILE_EDGE;
 
-            if (isSelectedInRack) {
-                borderColor = "#10B981";
-                borderWidth = "2.5";
-            } else if (isSelectedOnBoard) {
-                borderColor = "#C084FC";
-                borderWidth = "2.5";
+            if (isSelectedInRack || isSelectedOnBoard) {
+                face = "#FFE27A";
+                edge = "#9A7400";
             } else if (isNewlyPlaced) {
-                bgColor = "#DBEAFE";
-                borderColor = "#3B82F6";
-                borderWidth = "2.5";
+                face = "#D5E4FF";
+                edge = PLAYER;
             } else if (isLastBotTile) {
-                bgColor = "#FFEDD5";
-                borderColor = "#F97316";
-                borderWidth = "2.5";
+                face = "#FFD9CC";
+                edge = BOT;
             }
 
-            cell.setStyle("-fx-background-color: " + bgColor + "; -fx-background-radius: 6; " +
-                    "-fx-border-color: " + borderColor + "; -fx-border-radius: 6; -fx-border-width: " + borderWidth + ";");
+            cell.setStyle(tileStyle(face, edge, 3));
 
             boolean hasChosen = (tile.getChosenValue() != null);
             String displayText = hasChosen ? tile.getChosenValue() : tile.getFaceValue();
 
             Label label = new Label(displayText);
-            label.setFont(Font.font("Segoe UI", FontWeight.EXTRA_BOLD, displayText.length() >= 3 ? 11 : 14));
-            label.setTextFill(Color.valueOf(hasChosen ? "#DC2626" : "#451A03"));
+            label.setFont(Font.font(NUM_FONT, FontWeight.BOLD, displayText.length() >= 3 ? 12 : 18));
+            label.setTextFill(Color.valueOf(hasChosen ? "#A3271B" : INK));
+            StackPane.setMargin(label, new Insets(0, 3, 5, 0));
             cell.getChildren().add(label);
 
             Label scoreLabel = new Label(String.valueOf(tile.getScore()));
-            scoreLabel.setFont(Font.font("Segoe UI", FontWeight.BOLD, 8));
-            scoreLabel.setTextFill(Color.valueOf("#78350F"));
+            scoreLabel.setFont(Font.font(UI_FONT, FontWeight.BOLD, 8));
+            scoreLabel.setTextFill(Color.valueOf("#5E5640"));
             StackPane.setAlignment(scoreLabel, Pos.BOTTOM_RIGHT);
-            StackPane.setMargin(scoreLabel, new Insets(0, 2.5, 1, 0));
+            StackPane.setMargin(scoreLabel, new Insets(0, 3, 3, 0));
             cell.getChildren().add(scoreLabel);
 
         } else {
-            String bgColor = "#334155";
+            String bgColor = SQUARE;
             String text = "";
-            String textColor = "#CBD5E1";
+            String textColor = "#FFFFFF";
 
             switch (type) {
-                case START:            bgColor = "#6366F1"; text = "★";  textColor = "#FFFFFF"; break;
-                case TRIPLE_EQUATIONS: bgColor = "#DC2626"; text = "3E"; textColor = "#FEE2E2"; break;
-                case DOUBLE_EQUATIONS: bgColor = "#D97706"; text = "2E"; textColor = "#FEF3C7"; break;
-                case TRIPLE_PIECE:     bgColor = "#2563EB"; text = "3P"; textColor = "#DBEAFE"; break;
-                case DOUBLE_PIECE:     bgColor = "#0284C7"; text = "2P"; textColor = "#E0F2FE"; break;
+                case START:            bgColor = "#E9E4D2"; text = "★";  textColor = BOARD; break;
+                case TRIPLE_EQUATIONS: bgColor = TRIPLE_EQ;  text = "3E"; break;
+                case DOUBLE_EQUATIONS: bgColor = DOUBLE_EQ;  text = "2E"; textColor = INK; break;
+                case TRIPLE_PIECE:     bgColor = TRIPLE_PC;  text = "3P"; break;
+                case DOUBLE_PIECE:     bgColor = DOUBLE_PC;  text = "2P"; textColor = INK; break;
                 default: break;
             }
 
-            cell.setStyle("-fx-background-color: " + bgColor + "; -fx-background-radius: 5;");
+            cell.setStyle("-fx-background-color: " + bgColor + "; -fx-background-radius: 2;");
 
             if (!text.isEmpty()) {
                 Label label = new Label(text);
-                label.setFont(Font.font("Segoe UI", FontWeight.BOLD, 10));
+                label.setFont(Font.font(NUM_FONT, FontWeight.BOLD, type == CellType.START ? 17 : 12));
                 label.setTextFill(Color.valueOf(textColor));
                 cell.getChildren().add(label);
             }
         }
 
-        // ซ้อน Ghost Badge แสดงตำแหน่งที่ AI แนะนำ
+        // Overlay showing where the AI suggests placing its tiles
         if (ghost != null) {
             StackPane overlay = new StackPane();
             overlay.setStyle(
-                    "-fx-background-color: rgba(6, 182, 212, 0.78); -fx-background-radius: 6; " +
-                    "-fx-border-color: #67E8F9; -fx-border-radius: 6; -fx-border-width: 2.5;"
+                    "-fx-background-color: rgba(255,255,255,0.92); -fx-background-radius: 3; " +
+                    "-fx-border-color: " + PLAYER + "; -fx-border-radius: 3; -fx-border-width: 2; " +
+                    "-fx-border-style: segments(4, 3);"
             );
             Label gLbl = new Label(ghost.displayValue);
-            gLbl.setFont(Font.font("Segoe UI", FontWeight.EXTRA_BOLD, ghost.displayValue.length() >= 3 ? 10 : 14));
-            gLbl.setTextFill(Color.valueOf(ghost.isBlank ? "#FEF08A" : "#FFFFFF"));
+            gLbl.setFont(Font.font(NUM_FONT, FontWeight.BOLD, ghost.displayValue.length() >= 3 ? 11 : 17));
+            gLbl.setTextFill(Color.valueOf(ghost.isBlank ? "#A3271B" : PLAYER));
             overlay.getChildren().add(gLbl);
             cell.getChildren().add(overlay);
         }
@@ -961,45 +1177,84 @@ public class MainView extends Application {
         return cell;
     }
 
-    private VBox createMiniScoreCard(String label, int score, boolean isActive, String accentHex) {
-        VBox box = new VBox(2);
-        box.setAlignment(Pos.CENTER);
-        box.setPadding(new Insets(10, 12, 10, 12));
-        if (isActive) {
-            box.setStyle("-fx-background-color: #1E293B; -fx-background-radius: 10; " +
-                    "-fx-border-color: " + accentHex + "; -fx-border-radius: 10; -fx-border-width: 2;");
-        } else {
-            box.setStyle("-fx-background-color: #1E293B; -fx-background-radius: 10; " +
-                    "-fx-border-color: #334155; -fx-border-radius: 10; -fx-border-width: 1; -fx-opacity: 0.75;");
-        }
+    /** Flat tile face with a darker lower lip, so it reads as a physical piece. */
+    private static String tileStyle(String face, String edge, int lip) {
+        return "-fx-background-color: " + edge + ", " + face + "; " +
+                "-fx-background-insets: 0, 0 0 " + lip + " 0; " +
+                "-fx-background-radius: 4, 3;";
+    }
 
-        Label lblName = new Label(label);
-        lblName.setFont(Font.font("Segoe UI", FontWeight.BOLD, 11));
-        lblName.setTextFill(Color.valueOf(isActive ? accentHex : "#94A3B8"));
+    /** One column of the score sheet. The side to move gets a solid fill. */
+    private VBox createScoreColumn(String name, int score, boolean isActive, String accentHex) {
+        VBox box = new VBox(0);
+        box.setPadding(new Insets(8, 12, 8, 12));
+        box.setStyle("-fx-background-color: " + (isActive ? accentHex : "transparent") + "; " +
+                "-fx-border-color: " + accentHex + "; -fx-border-width: 0 0 3 0;");
 
+        Label lblName = createText(name, 12, FontWeight.BOLD, isActive ? "#FFFFFF" : accentHex);
         Label lblScore = new Label(String.valueOf(score));
-        lblScore.setFont(Font.font("Segoe UI", FontWeight.EXTRA_BOLD, 24));
-        lblScore.setTextFill(Color.valueOf("#F8FAFC"));
+        lblScore.setFont(Font.font(NUM_FONT, FontWeight.BOLD, 40));
+        lblScore.setTextFill(Color.valueOf(isActive ? "#FFFFFF" : INK));
 
         box.getChildren().addAll(lblName, lblScore);
+        box.setMaxWidth(Double.MAX_VALUE);
         return box;
     }
 
-    private Label createBadge(String text, String textHex, String bgHex) {
+    private Label createText(String text, double size, FontWeight weight, String colorHex) {
         Label lbl = new Label(text);
-        lbl.setFont(Font.font("Segoe UI", FontWeight.BOLD, 11));
-        lbl.setTextFill(Color.valueOf(textHex));
-        lbl.setStyle("-fx-background-color: " + bgHex + "; -fx-background-radius: 6; -fx-padding: 3 8;");
+        lbl.setFont(Font.font(UI_FONT, weight, size));
+        lbl.setTextFill(Color.valueOf(colorHex));
         return lbl;
     }
 
-    private Button createStyledButton(String text, String bgColorHex, String textColorHex, int fontSize) {
+    private Label createWrappedText(String text, String colorHex) {
+        Label lbl = createText(text, 12, FontWeight.NORMAL, colorHex);
+        lbl.setWrapText(true);
+        lbl.setMinHeight(Region.USE_PREF_SIZE);
+        return lbl;
+    }
+
+    private Region createDivider() {
+        Region line = new Region();
+        line.setMinHeight(1);
+        line.setPrefHeight(1);
+        line.setMaxHeight(1);
+        line.setStyle("-fx-background-color: " + RULE + ";");
+        return line;
+    }
+
+    private ScrollPane createPanelScroll(VBox content) {
+        ScrollPane scroll = new ScrollPane(content);
+        scroll.setFitToWidth(true);
+        scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        scroll.setStyle("-fx-background: " + PANEL + "; -fx-background-color: " + PANEL + "; -fx-padding: 0;");
+        VBox.setVgrow(scroll, Priority.ALWAYS);
+        return scroll;
+    }
+
+    private Button createButton(String text, ButtonKind kind) {
         Button btn = new Button(text);
-        btn.setFont(Font.font("Segoe UI", FontWeight.BOLD, fontSize));
-        btn.setTextFill(Color.valueOf(textColorHex));
-        btn.setStyle("-fx-background-color: " + bgColorHex + "; -fx-background-radius: 7; -fx-padding: 7 13;");
+        btn.setFont(Font.font(UI_FONT, FontWeight.BOLD, 13));
+
+        String fill = PANEL, border = "#8E968C", textHex = INK;
+        if (kind == ButtonKind.PRIMARY) {
+            fill = PLAYER;
+            border = PLAYER;
+            textHex = "#FFFFFF";
+        } else if (kind == ButtonKind.SELECTED) {
+            fill = INK;
+            border = INK;
+            textHex = "#FFFFFF";
+        }
+
+        btn.setTextFill(Color.valueOf(textHex));
+        String base = "-fx-background-color: " + fill + "; -fx-background-radius: 3; " +
+                "-fx-border-color: " + border + "; -fx-border-radius: 3; -fx-padding: 7 14;";
+        btn.setStyle(base);
+        btn.setMinWidth(Region.USE_PREF_SIZE);
         btn.setCursor(Cursor.HAND);
-        btn.setOnMouseEntered(e -> btn.setOpacity(0.86));
+        btn.setOnMouseEntered(e -> btn.setOpacity(0.82));
         btn.setOnMouseExited(e -> btn.setOpacity(1.0));
         return btn;
     }
@@ -1037,6 +1292,185 @@ public class MainView extends Application {
         alert.setContentText(controller.getGameOverSummary()
                 + "\n\nFinal Score -> Player: " + playerScore + " | Bot: " + botScore);
         alert.showAndWait();
+    }
+    // =========================================================================
+    // LEFT PANEL: TILE TRACKER (Unseen = Bag + Bot Rack)
+    // =========================================================================
+    private void refreshTileTrackerUI() {
+        leftPanelContainer.getChildren().clear();
+
+        Map<String, Integer> unseen = controller.getUnseenTileCounts();
+        Map<String, Integer> totals = GameController.getTotalTileDistribution();
+
+        int bagRem = controller.getRemainingTilesCount();
+        int botRackCnt = controller.getBot().getRack().size();
+        int totalUnseen = 0;
+        int numRem = 0, opRem = 0, eqRem = 0, blankRem = 0;
+
+        for (Map.Entry<String, Integer> e : unseen.entrySet()) {
+            int cnt = e.getValue();
+            String k = e.getKey();
+            totalUnseen += cnt;
+            if (k.equals("BLANK")) blankRem += cnt;
+            else if (k.equals("=")) eqRem += cnt;
+            else if (k.equals("+") || k.equals("-") || k.equals("x") || k.equals("÷")
+                    || k.equals("+/-") || k.equals("x/÷")) opRem += cnt;
+            else numRem += cnt;
+        }
+
+        VBox content = new VBox(11);
+        content.setPadding(new Insets(14));
+
+        // --- Header ---
+        HBox header = new HBox(8);
+        header.setAlignment(Pos.CENTER_LEFT);
+        Label lblTitle = new Label("TILE TRACKER");
+        lblTitle.setFont(Font.font(UI_FONT, FontWeight.EXTRA_BOLD, 12));
+        lblTitle.setTextFill(Color.valueOf(INK));
+
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        Label lblTotalBadge = createText(totalUnseen + " / 100", 11, FontWeight.BOLD, "#FFFFFF");
+        lblTotalBadge.setStyle("-fx-background-color: " + PLAYER + "; -fx-background-radius: 6; -fx-padding: 3 8;");
+        header.getChildren().addAll(lblTitle, spacer, lblTotalBadge);
+
+        Label lblSub = new Label(String.format("Unseen = Bag (%d) + Bot (%d)", bagRem, botRackCnt));
+        lblSub.setFont(Font.font(UI_FONT, FontWeight.NORMAL, 11));
+        lblSub.setTextFill(Color.valueOf(MUTED));
+
+        // --- Quick Category Summary Pills ---
+        HBox summaryRow = new HBox(5);
+        summaryRow.setAlignment(Pos.CENTER);
+        summaryRow.getChildren().addAll(
+                createTrackerSummaryPill("NUM", numRem, INK),
+                createTrackerSummaryPill("OP", opRem, PLAYER),
+                createTrackerSummaryPill("=", eqRem, BOARD),
+                createTrackerSummaryPill("BLK", blankRem, BOT)
+        );
+
+        // --- Section 1: Single Digits (0-9) [2 cols x 5 rows] ---
+        Label lblSec1 = createSectionLabel("SINGLE DIGITS (0 – 9)");
+        GridPane singleGrid = new GridPane();
+        singleGrid.setHgap(6);
+        singleGrid.setVgap(5);
+        for (int i = 0; i <= 9; i++) {
+            String key = String.valueOf(i);
+            HBox chip = createTileCountChip(key, key, unseen.getOrDefault(key, 0),
+                    totals.getOrDefault(key, 0), TILE_FACE, INK, TILE_EDGE);
+            GridPane.setHgrow(chip, Priority.ALWAYS);
+            singleGrid.add(chip, i % 2, i / 2);
+        }
+
+        // --- Section 2: Double Digits (10-20) [3 cols x 4 rows] ---
+        Label lblSec2 = createSectionLabel("DOUBLE DIGITS (10 – 20)");
+        GridPane doubleGrid = new GridPane();
+        doubleGrid.setHgap(5);
+        doubleGrid.setVgap(5);
+        for (int i = 10; i <= 20; i++) {
+            String key = String.valueOf(i);
+            int idx = i - 10;
+            HBox chip = createTileCountChip(key, key, unseen.getOrDefault(key, 0),
+                    totals.getOrDefault(key, 0), TILE_FACE, INK, TILE_EDGE);
+            GridPane.setHgrow(chip, Priority.ALWAYS);
+            doubleGrid.add(chip, idx % 3, idx / 3);
+        }
+
+        // --- Section 3: Special & Operators [2 cols x 4 rows] ---
+        Label lblSec3 = createSectionLabel("OPERATORS & SPECIAL");
+        GridPane opGrid = new GridPane();
+        opGrid.setHgap(6);
+        opGrid.setVgap(5);
+        String[][] opDefs = {
+                {"BLANK", "BLK"}, {"=", "="}, {"+", "+"}, {"-", "-"},
+                {"x", "×"}, {"÷", "÷"}, {"+/-", "+/-"}, {"x/÷", "×/÷"}
+        };
+        for (int i = 0; i < opDefs.length; i++) {
+            String[] d = opDefs[i];
+            HBox chip = createTileCountChip(d[0], d[1], unseen.getOrDefault(d[0], 0),
+                    totals.getOrDefault(d[0], 0), TILE_FACE, INK, TILE_EDGE);
+            GridPane.setHgrow(chip, Priority.ALWAYS);
+            opGrid.add(chip, i % 2, i / 2);
+        }
+
+        content.getChildren().addAll(
+                header, lblSub, summaryRow,
+                lblSec1, singleGrid,
+                lblSec2, doubleGrid,
+                lblSec3, opGrid
+        );
+
+        leftPanelContainer.getChildren().add(createPanelScroll(content));
+    }
+
+    private Label createSectionLabel(String title) {
+        Label lbl = new Label(title);
+        lbl.setFont(Font.font(UI_FONT, FontWeight.BOLD, 10));
+        lbl.setTextFill(Color.valueOf(MUTED));
+        lbl.setPadding(new Insets(4, 0, 0, 2));
+        return lbl;
+    }
+
+    private VBox createTrackerSummaryPill(String title, int count, String valueColorHex) {
+        VBox pill = new VBox(1);
+        pill.setAlignment(Pos.CENTER);
+        pill.setPadding(new Insets(5, 8, 5, 8));
+        pill.setStyle("-fx-background-color: #FFFFFF; -fx-background-radius: 8; " +
+                "-fx-border-color: " + RULE + "; -fx-border-radius: 8;");
+        HBox.setHgrow(pill, Priority.ALWAYS);
+
+        Label lTitle = new Label(title);
+        lTitle.setFont(Font.font(UI_FONT, FontWeight.BOLD, 9));
+        lTitle.setTextFill(Color.valueOf(MUTED));
+
+        Label lVal = new Label(String.valueOf(count));
+        lVal.setFont(Font.font(NUM_FONT, FontWeight.BOLD, 13));
+        lVal.setTextFill(Color.valueOf(count == 0 ? MUTED : valueColorHex));
+
+        pill.getChildren().addAll(lTitle, lVal);
+        return pill;
+    }
+
+    private HBox createTileCountChip(String key, String display, int remaining, int max,
+                                     String tileBgHex, String tileFgHex, String tileBorderHex) {
+        boolean empty = (remaining == 0);
+
+        HBox row = new HBox(6);
+        row.setAlignment(Pos.CENTER_LEFT);
+        row.setPadding(new Insets(3, 7, 3, 4));
+        row.setStyle(
+                "-fx-background-color: #FFFFFF; " +
+                "-fx-background-radius: 7; " +
+                "-fx-border-color: " + RULE + "; " +
+                "-fx-border-radius: 7; -fx-border-width: 1;"
+        );
+        if (empty) {
+            row.setOpacity(0.4);
+        }
+
+        // Mini tile on the left
+        StackPane miniTile = new StackPane();
+        miniTile.setMinSize(26, 22);
+        miniTile.setPrefSize(26, 22);
+        miniTile.setStyle(
+                "-fx-background-color: " + tileBorderHex + ", " + tileBgHex + "; " +
+                "-fx-background-insets: 0, 1 1 3 1; -fx-background-radius: 5, 4;"
+        );
+        Label lblFace = new Label(display);
+        lblFace.setFont(Font.font(UI_FONT, FontWeight.EXTRA_BOLD, display.length() >= 3 ? 9 : 11));
+        lblFace.setTextFill(Color.valueOf(tileFgHex));
+        miniTile.getChildren().add(lblFace);
+
+        Region sp = new Region();
+        HBox.setHgrow(sp, Priority.ALWAYS);
+
+        // Remaining count on the right
+        Label lblCnt = new Label(String.valueOf(remaining));
+        lblCnt.setFont(Font.font(NUM_FONT, FontWeight.BOLD, 13));
+        String cntColor = empty ? MUTED : (key.equals("BLANK") ? BOT : (key.equals("=") ? BOARD : INK));
+        lblCnt.setTextFill(Color.valueOf(cntColor));
+
+        row.getChildren().addAll(miniTile, sp, lblCnt);
+        return row;
     }
 
     public static void main(String[] args) {
