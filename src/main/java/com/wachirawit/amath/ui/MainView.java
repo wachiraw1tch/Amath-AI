@@ -1,5 +1,6 @@
 package com.wachirawit.amath.ui;
 
+import com.wachirawit.amath.ai.BotProfile;
 import com.wachirawit.amath.ai.MoveCoach;
 import com.wachirawit.amath.model.CellType;
 import com.wachirawit.amath.model.Tile;
@@ -12,6 +13,7 @@ import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ChoiceDialog;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.input.ClipboardContent;
@@ -64,6 +66,7 @@ public class MainView extends Application {
     // The first installed family wins, so the app looks right on Windows, macOS, and Linux
     private static final String UI_FONT = pickFont("Segoe UI", "Helvetica Neue", "Noto Sans");
     private static final String NUM_FONT = pickFont("Franklin Gothic Medium", "Avenir Next", "Libre Franklin", "Segoe UI");
+    private static final String MONO_FONT = pickFont("Cascadia Mono", "Consolas", "SF Mono", "DejaVu Sans Mono", UI_FONT);
 
     private enum ButtonKind { PRIMARY, SECONDARY, SELECTED }
 
@@ -74,6 +77,7 @@ public class MainView extends Application {
         }
         return Font.getDefault().getFamily();
     }
+    private Stage primaryStage;
     private VBox leftPanelContainer;
     private GameController controller;
     private BorderPane root;
@@ -93,11 +97,26 @@ public class MainView extends Application {
     private boolean isCoachAnalyzing = false;
     private boolean isBotThinking = false;
     private boolean showBestMoveOverlay = false;
+    private BotProfile selectedBotProfile = BotProfile.TAIPAN;
+    private GameController.FirstMover selectedFirstMover = GameController.FirstMover.YOU;
     private final AtomicInteger sessionCounter = new AtomicInteger(0);
+
+    private String botAccent() {
+        return (controller != null && controller.getBotProfile() != null)
+                ? controller.getBotProfile().getAccentHex()
+                : BOT;
+    }
+
+    private String botTint() {
+        return (controller != null && controller.getBotProfile() != null)
+                ? controller.getBotProfile().getSoftTintHex()
+                : "#FFD9CC";
+    }
 
     @Override
     public void start(Stage primaryStage) {
-        controller = new GameController();
+        this.primaryStage = primaryStage;
+        controller = new GameController(selectedBotProfile, selectedFirstMover, true);
 
         root = new BorderPane();
         root.setStyle("-fx-background-color: " + TABLE + ";");
@@ -173,19 +192,62 @@ public class MainView extends Application {
         return item;
     }
 
+    private void openNewGameDialog() {
+        Optional<NewGameDialog.MatchConfig> cfg = NewGameDialog.showAndWait(
+                primaryStage,
+                selectedBotProfile,
+                selectedFirstMover,
+                controller.isCoachEnabled(),
+                UI_FONT,
+                NUM_FONT
+        );
+        cfg.ifPresent(c -> startNewGame(c.botProfile, c.firstMover, c.coachEnabled));
+    }
+
     private void startNewGame() {
-        sessionCounter.incrementAndGet();
-        boolean keepCoachSetting = controller.isCoachEnabled();
-        controller = new GameController();
-        controller.setCoachEnabled(keepCoachSetting);
+        startNewGame(selectedBotProfile, selectedFirstMover, controller.isCoachEnabled());
+    }
+
+    private void startNewGame(BotProfile profile, GameController.FirstMover firstMover, boolean coachEnabled) {
+        final int mySession = sessionCounter.incrementAndGet();
+        selectedBotProfile = (profile != null) ? profile : BotProfile.TAIPAN;
+        selectedFirstMover = (firstMover != null) ? firstMover : GameController.FirstMover.YOU;
+
+        controller = new GameController(selectedBotProfile, selectedFirstMover, coachEnabled);
 
         isSwapping = false;
         isCoachAnalyzing = false;
-        isBotThinking = false;
+        isBotThinking = !controller.isPlayerTurn();
         showBestMoveOverlay = false;
         selectedTilesToSwap.clear();
         clearSelection();
         refreshUI();
+
+        if (!controller.isPlayerTurn() && !controller.isGameOver()) {
+            triggerBotOpeningMove(mySession);
+        }
+    }
+
+    private void triggerBotOpeningMove(int mySession) {
+        Thread worker = new Thread(() -> {
+            try {
+                Thread.sleep(200);
+                if (sessionCounter.get() != mySession) return;
+                controller.executeBotTurn();
+                Platform.runLater(() -> {
+                    if (sessionCounter.get() != mySession) return;
+                    isBotThinking = false;
+                    refreshUI();
+                    if (controller.isGameOver()) {
+                        showGameOverDialog();
+                    }
+                });
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+        }, "amath-ai-worker");
+        worker.setDaemon(true);
+        worker.start();
     }
 
     private void refreshUI() {
@@ -219,13 +281,31 @@ public class MainView extends Application {
         else if (isSwapping) statusText = "Exchanging tiles";
         else statusText = "Your turn";
         Label lblStatus = createText(statusText, 13, FontWeight.BOLD,
-                isBotThinking ? BOT : (controller.isGameOver() ? INK : PLAYER));
-        lblStatus.setMinWidth(125);
+                isBotThinking ? botAccent() : (controller.isGameOver() ? INK : PLAYER));
+        lblStatus.setMinWidth(135);
 
         Label lblBag = createText("Tiles in bag: " + controller.getRemainingTilesCount(), 13, FontWeight.NORMAL, MUTED);
 
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
+
+        Label lblOpponent = createText("Opponent", 12, FontWeight.BOLD, MUTED);
+        ComboBox<BotProfile> cmbBotSelector = new ComboBox<>();
+        cmbBotSelector.getItems().addAll(BotProfile.ABACUS, BotProfile.ORCA, BotProfile.TAIPAN);
+        cmbBotSelector.setValue(selectedBotProfile);
+        cmbBotSelector.setCursor(Cursor.HAND);
+        cmbBotSelector.setStyle(
+                "-fx-background-color: " + PANEL + "; -fx-border-color: #8E968C; " +
+                "-fx-border-radius: 3; -fx-background-radius: 3; " +
+                "-fx-font-family: '" + UI_FONT + "'; -fx-font-size: 12px; -fx-font-weight: bold;"
+        );
+        cmbBotSelector.setOnAction(e -> {
+            BotProfile chosen = cmbBotSelector.getValue();
+            if (chosen != null && chosen != selectedBotProfile) {
+                selectedBotProfile = chosen;
+                startNewGame();
+            }
+        });
 
         boolean coachOn = controller.isCoachEnabled();
         Button btnCoachToggle = createButton(coachOn ? "Coach on" : "Coach off",
@@ -237,12 +317,12 @@ public class MainView extends Application {
         });
 
         Button btnNewGame = createButton("New game", ButtonKind.SECONDARY);
-        btnNewGame.setOnAction(e -> startNewGame());
+        btnNewGame.setOnAction(e -> openNewGameDialog());
 
         Button btnExit = createButton("Exit", ButtonKind.SECONDARY);
         btnExit.setOnAction(e -> Platform.exit());
 
-        header.getChildren().addAll(lblLogo, lblStatus, lblBag, spacer, btnCoachToggle, btnNewGame, btnExit);
+        header.getChildren().addAll(lblLogo, lblStatus, lblBag, spacer, lblOpponent, cmbBotSelector, btnCoachToggle, btnNewGame, btnExit);
         return header;
     }
 
@@ -259,12 +339,12 @@ public class MainView extends Application {
         int playerPct = (int) Math.round(controller.getPlayerWinProb() * 100.0);
         int botPct = 100 - playerPct;
 
-        Label lblBotPct = createText(botPct + "%", 12, FontWeight.BOLD, BOT);
+        Label lblBotPct = createText(botPct + "%", 12, FontWeight.BOLD, botAccent());
 
         double playerHeight = EVAL_BAR_HEIGHT * pWin;
         double botHeight = EVAL_BAR_HEIGHT - playerHeight;
 
-        Region botFill = createBarFill(botHeight, BOT);
+        Region botFill = createBarFill(botHeight, botAccent());
         Region playerFill = createBarFill(playerHeight, PLAYER);
 
         Region midLine = new Region();
@@ -552,14 +632,15 @@ public class MainView extends Application {
 
         // 1. Score
         String botName = controller.getBot().getName();
+        String botColor = botAccent();
         int diff = controller.getPlayer().getScore() - controller.getBot().getScore();
         String diffText = (diff == 0) ? "Scores are level"
                 : (diff > 0 ? "You lead by " + diff : botName + " leads by " + (-diff));
 
-        VBox pBox = createScoreColumn("You", controller.getPlayer().getScore(),
+        VBox pBox = createScoreColumn("You", null, controller.getPlayer().getScore(),
                 controller.isPlayerTurn() && !controller.isGameOver(), PLAYER);
-        VBox bBox = createScoreColumn(botName, controller.getBot().getScore(),
-                !controller.isPlayerTurn() && !controller.isGameOver(), BOT);
+        VBox bBox = createScoreColumn(botName, controller.getBotProfile().getBadge(), controller.getBot().getScore(),
+                !controller.isPlayerTurn() && !controller.isGameOver(), botColor);
         pBox.setPrefWidth(150);
         bBox.setPrefWidth(150);
         HBox.setHgrow(pBox, Priority.ALWAYS);
@@ -568,7 +649,8 @@ public class MainView extends Application {
 
         Label lblDiff = createText(diffText, 13, FontWeight.BOLD, INK);
         Label lblLastBot = createWrappedText(controller.getLastBotSummary(), MUTED);
-        VBox scoreSection = new VBox(6, scores, lblDiff, lblLastBot);
+        HBox telemetryStrip = createEngineTelemetryStrip(botColor);
+        VBox scoreSection = new VBox(6, scores, lblDiff, lblLastBot, telemetryStrip);
 
         // 2. Move history
         VBox logLines = new VBox();
@@ -581,7 +663,7 @@ public class MainView extends Application {
                 l.setMaxWidth(Double.MAX_VALUE);
                 l.setPadding(new Insets(4, 0, 4, 8));
                 l.setStyle("-fx-border-color: transparent transparent " + RULE + " " +
-                        (line.contains("You:") ? PLAYER : BOT) + "; -fx-border-width: 0 0 1 3;");
+                        (line.contains("You:") ? PLAYER : botColor) + "; -fx-border-width: 0 0 1 3;");
                 logLines.getChildren().add(l);
             }
         }
@@ -740,7 +822,7 @@ public class MainView extends Application {
     private String winPctColor(GameController.EvalPoint pt) {
         if (pt == null) return MUTED;
         if (pt.playerWinProb > 0.505) return PLAYER;
-        if (pt.playerWinProb < 0.495) return BOT;
+        if (pt.playerWinProb < 0.495) return botAccent();
         return MUTED;
     }
 
@@ -748,7 +830,9 @@ public class MainView extends Application {
         if (history == null || idx < 0 || idx >= history.size()) return "Start of game";
         GameController.EvalPoint pt = history.get(idx);
         if (pt.turn == 0) {
-            return "Opening advantage (moving first)";
+            return controller.didPlayerMoveFirst()
+                    ? "Opening advantage (You move first)"
+                    : "Opening advantage (" + controller.getBot().getName() + " moves first)";
         }
 
         StringBuilder sb = new StringBuilder(pt.summary);
@@ -827,8 +911,9 @@ public class MainView extends Application {
         }
 
         // 1. Shaded advantage areas
+        String botColor = botAccent();
         fillAdvantage(gc, xs, ys, midY, padL, padT, plotW, plotH / 2.0, Color.valueOf(PLAYER));
-        fillAdvantage(gc, xs, ys, midY, padL, midY, plotW, plotH / 2.0, Color.valueOf(BOT));
+        fillAdvantage(gc, xs, ys, midY, padL, midY, plotW, plotH / 2.0, Color.valueOf(botColor));
 
         // 2. Subtle vertical turn ticks & X-axis labels
         if (n > 1) {
@@ -895,7 +980,7 @@ public class MainView extends Application {
                 // Focus halo on hover or latest point
                 if (isHovered || (hoverIdx < 0 && isLatest)) {
                     double haloR = isHovered ? 7.0 : 5.5;
-                    Color haloColor = Color.valueOf(pt.isPlayerMove ? PLAYER : BOT).deriveColor(0, 1, 1, 0.22);
+                    Color haloColor = Color.valueOf(pt.isPlayerMove ? PLAYER : botColor).deriveColor(0, 1, 1, 0.22);
                     gc.setFill(haloColor);
                     gc.fillOval(xs[i] - haloR, ys[i] - haloR, haloR * 2, haloR * 2);
                 }
@@ -912,7 +997,7 @@ public class MainView extends Application {
                     double r = isHovered ? 4.2 : (isLatest ? 3.2 : 2.5);
                     gc.setFill(Color.WHITE);
                     gc.fillOval(xs[i] - r, ys[i] - r, r * 2, r * 2);
-                    gc.setStroke(Color.valueOf(pt.isPlayerMove ? PLAYER : BOT));
+                    gc.setStroke(Color.valueOf(pt.isPlayerMove ? PLAYER : botColor));
                     gc.setLineWidth(isHovered ? 1.8 : 1.3);
                     gc.strokeOval(xs[i] - r, ys[i] - r, r * 2, r * 2);
                 }
@@ -1115,8 +1200,8 @@ public class MainView extends Application {
                 face = "#D5E4FF";
                 edge = PLAYER;
             } else if (isLastBotTile) {
-                face = "#FFD9CC";
-                edge = BOT;
+                face = botTint();
+                edge = botAccent();
             }
 
             cell.setStyle(tileStyle(face, edge, 3));
@@ -1187,20 +1272,61 @@ public class MainView extends Application {
     }
 
     /** One column of the score sheet. The side to move gets a solid fill. */
-    private VBox createScoreColumn(String name, int score, boolean isActive, String accentHex) {
-        VBox box = new VBox(0);
+    private VBox createScoreColumn(String name, String badge, int score, boolean isActive, String accentHex) {
+        VBox box = new VBox(1);
         box.setPadding(new Insets(8, 12, 8, 12));
         box.setStyle("-fx-background-color: " + (isActive ? accentHex : "transparent") + "; " +
                 "-fx-border-color: " + accentHex + "; -fx-border-width: 0 0 3 0;");
 
         Label lblName = createText(name, 12, FontWeight.BOLD, isActive ? "#FFFFFF" : accentHex);
+        if (badge != null && !badge.isEmpty()) {
+            Label lblBadge = new Label(badge);
+            lblBadge.setFont(Font.font(UI_FONT, FontWeight.BOLD, 9));
+            lblBadge.setTextFill(Color.valueOf(isActive ? "#FFFFFF" : accentHex));
+            lblBadge.setStyle(
+                    "-fx-background-color: " + (isActive ? "rgba(0,0,0,0.22)" : botTint()) + "; " +
+                    "-fx-background-radius: 3; -fx-padding: 1 5;"
+            );
+            HBox titleRow = new HBox(5, lblName, lblBadge);
+            titleRow.setAlignment(Pos.CENTER_LEFT);
+            box.getChildren().add(titleRow);
+        } else {
+            box.getChildren().add(lblName);
+        }
+
         Label lblScore = new Label(String.valueOf(score));
         lblScore.setFont(Font.font(NUM_FONT, FontWeight.BOLD, 40));
         lblScore.setTextFill(Color.valueOf(isActive ? "#FFFFFF" : INK));
 
-        box.getChildren().addAll(lblName, lblScore);
+        box.getChildren().add(lblScore);
         box.setMaxWidth(Double.MAX_VALUE);
         return box;
+    }
+
+    /** Compact 1-line live telemetry strip under the right scoreboard. */
+    private HBox createEngineTelemetryStrip(String botColor) {
+        Region dot = new Region();
+        dot.setMinSize(7, 7);
+        dot.setPrefSize(7, 7);
+        dot.setMaxSize(7, 7);
+        dot.setStyle("-fx-background-color: " + (isBotThinking ? botColor : MUTED) + "; -fx-background-radius: 4;");
+
+        String text = isBotThinking ? "Thinking..." : controller.getLastEngineTelemetry();
+        Label lbl = new Label(text);
+        lbl.setFont(Font.font(MONO_FONT, isBotThinking ? FontWeight.BOLD : FontWeight.NORMAL, 11));
+        lbl.setTextFill(Color.valueOf(isBotThinking ? botColor : MUTED));
+        lbl.setWrapText(false);
+
+        HBox strip = new HBox(7, dot, lbl);
+        strip.setAlignment(Pos.CENTER_LEFT);
+        strip.setPadding(new Insets(4, 8, 4, 8));
+        strip.setStyle(
+                "-fx-background-color: " + (isBotThinking ? botTint() : "#FFFFFF") + "; " +
+                "-fx-background-radius: 4; " +
+                "-fx-border-color: " + (isBotThinking ? botColor : RULE) + "; " +
+                "-fx-border-radius: 4;"
+        );
+        return strip;
     }
 
     private Label createText(String text, double size, FontWeight weight, String colorHex) {
@@ -1280,21 +1406,12 @@ public class MainView extends Application {
     }
 
     private void showGameOverDialog() {
-        int playerScore = controller.getPlayer().getScore();
-        int botScore = controller.getBot().getScore();
-        String botName = controller.getBot().getName();
-
-        String resultMessage;
-        if (playerScore > botScore) resultMessage = "Congratulations! You Win!";
-        else if (botScore > playerScore) resultMessage = botName + " Wins! Better luck next time.";
-        else resultMessage = "It's a Draw! Close match.";
-
-        Alert alert = new Alert(Alert.AlertType.INFORMATION);
-        alert.setTitle("Game Over");
-        alert.setHeaderText(resultMessage);
-        alert.setContentText(controller.getGameOverSummary()
-                + "\n\nFinal Score -> Player: " + playerScore + " | " + botName + ": " + botScore);
-        alert.showAndWait();
+        GameOverDialog.Action action = GameOverDialog.showAndWait(primaryStage, controller, UI_FONT, NUM_FONT);
+        if (action == GameOverDialog.Action.REMATCH) {
+            startNewGame(selectedBotProfile, selectedFirstMover, controller.isCoachEnabled());
+        } else if (action == GameOverDialog.Action.NEW_OPPONENT) {
+            openNewGameDialog();
+        }
     }
     // =========================================================================
     // LEFT PANEL: TILE TRACKER (Unseen = Bag + Bot Rack)
@@ -1349,7 +1466,7 @@ public class MainView extends Application {
                 createTrackerSummaryPill("NUM", numRem, INK),
                 createTrackerSummaryPill("OP", opRem, PLAYER),
                 createTrackerSummaryPill("=", eqRem, BOARD),
-                createTrackerSummaryPill("BLK", blankRem, BOT)
+                createTrackerSummaryPill("BLK", blankRem, botAccent())
         );
 
         // --- Section 1: Single Digits (0-9) [2 cols x 5 rows] ---
@@ -1470,7 +1587,7 @@ public class MainView extends Application {
         // Remaining count on the right
         Label lblCnt = new Label(String.valueOf(remaining));
         lblCnt.setFont(Font.font(NUM_FONT, FontWeight.BOLD, 13));
-        String cntColor = empty ? MUTED : (key.equals("BLANK") ? BOT : (key.equals("=") ? BOARD : INK));
+        String cntColor = empty ? MUTED : (key.equals("BLANK") ? botAccent() : (key.equals("=") ? BOARD : INK));
         lblCnt.setTextFill(Color.valueOf(cntColor));
 
         row.getChildren().addAll(miniTile, sp, lblCnt);

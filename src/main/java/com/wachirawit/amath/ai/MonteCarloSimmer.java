@@ -29,6 +29,7 @@ public class MonteCarloSimmer {
     public static final double CANDIDATE_FUNNEL_GAP = 0.035;
     public static final double EXCHANGE_INCLUDE_WIN_PROB_GAP = CANDIDATE_FUNNEL_GAP;
     public static final double DEFAULT_PRIOR_WEIGHT = 4.0;
+    public static final double DEFAULT_CVAR_TAIL_FRACTION = 0.25;
 
     private static final int AVG_OPP_TURN_PTS = 32;
     private static final double SELF_VIEW_WEIGHT = 0.65;
@@ -84,27 +85,41 @@ public class MonteCarloSimmer {
     private final long defaultTimeBudgetMs;
     private final long oppGenBudgetMs;
     private final double priorWeight;
+    private final double defaultCvarWeight;
+    private final double cvarTailFraction;
 
     public MonteCarloSimmer(MoveGeneratorV2 generator, WinProbEvaluator winProbEvaluator) {
         this(generator, winProbEvaluator, DEFAULT_TOP_K, DEFAULT_NUM_ROLLOUTS,
-                DEFAULT_TIME_BUDGET_MS, DEFAULT_OPP_GEN_BUDGET_MS, DEFAULT_PRIOR_WEIGHT);
+                DEFAULT_TIME_BUDGET_MS, DEFAULT_OPP_GEN_BUDGET_MS, DEFAULT_PRIOR_WEIGHT,
+                0.0, DEFAULT_CVAR_TAIL_FRACTION);
     }
 
     public MonteCarloSimmer(MoveGeneratorV2 generator, WinProbEvaluator winProbEvaluator,
                             int topK, int maxRollouts, long defaultTimeBudgetMs) {
         this(generator, winProbEvaluator, topK, maxRollouts,
-                defaultTimeBudgetMs, DEFAULT_OPP_GEN_BUDGET_MS, DEFAULT_PRIOR_WEIGHT);
+                defaultTimeBudgetMs, DEFAULT_OPP_GEN_BUDGET_MS, DEFAULT_PRIOR_WEIGHT,
+                0.0, DEFAULT_CVAR_TAIL_FRACTION);
     }
 
     public MonteCarloSimmer(MoveGeneratorV2 generator, WinProbEvaluator winProbEvaluator,
                             int topK, int maxRollouts, long defaultTimeBudgetMs, long oppGenBudgetMs) {
         this(generator, winProbEvaluator, topK, maxRollouts,
-                defaultTimeBudgetMs, oppGenBudgetMs, DEFAULT_PRIOR_WEIGHT);
+                defaultTimeBudgetMs, oppGenBudgetMs, DEFAULT_PRIOR_WEIGHT,
+                0.0, DEFAULT_CVAR_TAIL_FRACTION);
     }
 
     public MonteCarloSimmer(MoveGeneratorV2 generator, WinProbEvaluator winProbEvaluator,
                             int topK, int maxRollouts, long defaultTimeBudgetMs,
                             long oppGenBudgetMs, double priorWeight) {
+        this(generator, winProbEvaluator, topK, maxRollouts,
+                defaultTimeBudgetMs, oppGenBudgetMs, priorWeight,
+                0.0, DEFAULT_CVAR_TAIL_FRACTION);
+    }
+
+    public MonteCarloSimmer(MoveGeneratorV2 generator, WinProbEvaluator winProbEvaluator,
+                            int topK, int maxRollouts, long defaultTimeBudgetMs,
+                            long oppGenBudgetMs, double priorWeight,
+                            double defaultCvarWeight, double cvarTailFraction) {
         this.generator = (generator != null) ? generator : new MoveGeneratorV2();
         this.winProbEvaluator = winProbEvaluator;
         this.topK = Math.max(1, topK);
@@ -112,6 +127,8 @@ public class MonteCarloSimmer {
         this.defaultTimeBudgetMs = Math.max(30L, defaultTimeBudgetMs);
         this.oppGenBudgetMs = Math.max(10L, oppGenBudgetMs);
         this.priorWeight = Math.max(0.0, priorWeight);
+        this.defaultCvarWeight = Math.max(0.0, Math.min(1.0, defaultCvarWeight));
+        this.cvarTailFraction = Math.max(0.05, Math.min(1.0, cvarTailFraction));
     }
 
     public Result simulate(List<MoveCandidate> rankedCandidates,
@@ -140,8 +157,31 @@ public class MonteCarloSimmer {
                            int myScore,
                            int oppScore,
                            long timeBudgetMs) {
+        return simulate(rankedCandidates, liveBoard, liveMyRack, tilesInBag,
+                actorIsFirst, turnNum, myScore, oppScore, timeBudgetMs,
+                defaultCvarWeight, null);
+    }
+
+    /**
+     * Policy-aware overload supporting downside-aware CVaR-25% scoring (when cvarWeight > 0)
+     * and optional pre-computed candidate prior WinProbs (keyed by candidate identity, leaving
+     * MoveCandidate.winProb untouched). When cvarWeight == 0 and priorOverrides == null,
+     * executes the exact default Taipan 2.0 path unchanged.
+     */
+    public Result simulate(List<MoveCandidate> rankedCandidates,
+                           Board liveBoard,
+                           List<Tile> liveMyRack,
+                           int tilesInBag,
+                           boolean actorIsFirst,
+                           int turnNum,
+                           int myScore,
+                           int oppScore,
+                           long timeBudgetMs,
+                           double cvarWeight,
+                           Map<MoveCandidate, Double> priorOverrides) {
         long startNs = System.nanoTime();
         long budgetMs = Math.max(30L, timeBudgetMs);
+        double clampedCvarWeight = Math.max(0.0, Math.min(1.0, cvarWeight));
 
         List<MoveCandidate> legal = filterLegalCandidates(rankedCandidates, tilesInBag);
         if (legal.isEmpty()) {
@@ -151,18 +191,20 @@ public class MonteCarloSimmer {
 
         // Refinement 1: Selective Simming fast-path before any board/pool cloning
         MoveCandidate top1 = legal.get(0);
-        double top1Wp = safeOnePlyWinProb(top1, myScore, oppScore);
+        double top1RawPrior = lookupPrior(top1, priorOverrides);
+        double top1Wp = safePriorWinProb(top1, top1RawPrior, myScore, oppScore);
         if (legal.size() == 1 || liveBoard == null || liveMyRack == null || tilesInBag <= 0) {
             return fastSkipResult(top1, top1Wp, startNs);
         }
 
         MoveCandidate top2 = legal.get(1);
-        if (top1.winProb >= 0.0 && top2.winProb >= 0.0 && (top1.winProb - top2.winProb) >= DOMINANCE_SKIP_GAP) {
+        double top2RawPrior = lookupPrior(top2, priorOverrides);
+        if (top1RawPrior >= 0.0 && top2RawPrior >= 0.0 && (top1RawPrior - top2RawPrior) >= DOMINANCE_SKIP_GAP) {
             return fastSkipResult(top1, top1Wp, startNs);
         }
 
         // Refinement 2: Tighter Candidate Funnel (K <= 4 within 3.5% WinProb of #1)
-        List<MoveCandidate> shortlist = buildShortlist(legal, tilesInBag, topK);
+        List<MoveCandidate> shortlist = buildShortlist(legal, tilesInBag, topK, priorOverrides);
         if (shortlist.size() <= 1) {
             return fastSkipResult(top1, top1Wp, startNs);
         }
@@ -179,7 +221,7 @@ public class MonteCarloSimmer {
         int[] usedBlanksArr = new int[k];
         for (int i = 0; i < k; i++) {
             MoveCandidate c = shortlist.get(i);
-            onePlyWps[i] = safeOnePlyWinProb(c, myScore, oppScore);
+            onePlyWps[i] = safePriorWinProb(c, lookupPrior(c, priorOverrides), myScore, oppScore);
             usedBlanksArr[i] = FeatureExtractor.countUsedBlanks(c.placements);
         }
 
@@ -202,6 +244,7 @@ public class MonteCarloSimmer {
 
         double[] wpSum = new double[k];
         double[] rolloutScratch = new double[k];
+        double[][] rolloutHistory = (clampedCvarWeight > 0.0) ? new double[k][maxRollouts] : null;
         int completedRollouts = 0;
 
         for (int s = 0; s < maxRollouts; s++) {
@@ -278,6 +321,9 @@ public class MonteCarloSimmer {
             // Commit complete rollout atomically across all K candidates
             for (int i = 0; i < k; i++) {
                 wpSum[i] += rolloutScratch[i];
+                if (rolloutHistory != null) {
+                    rolloutHistory[i][completedRollouts] = rolloutScratch[i];
+                }
             }
             completedRollouts++;
 
@@ -299,14 +345,20 @@ public class MonteCarloSimmer {
         }
 
         // Refinement 3: Prior-Anchored Bayesian Shrinkage
-        // finalScore = (rollouts * avg2PlyWP + PRIOR_WEIGHT * onePlyWP) / (rollouts + PRIOR_WEIGHT)
+        // Default (cvarWeight == 0): finalScore = (R * avg2PlyWP + PRIOR * onePlyWP) / (R + PRIOR)
+        // Downside-Aware (cvarWeight > 0): blends mean 2-ply WP with worst-25% CVaR before shrinkage
         double[] finalScores = new double[k];
         MoveCandidate bestNonBlankPlay = null;
         double bestNonBlankPlayScore = -1.0;
 
         for (int i = 0; i < k; i++) {
             double avg2PlyWp = wpSum[i] / completedRollouts;
-            finalScores[i] = (completedRollouts * avg2PlyWp + priorWeight * onePlyWps[i])
+            double effective2PlyWp = avg2PlyWp;
+            if (rolloutHistory != null && clampedCvarWeight > 0.0) {
+                double cvarWp = computeLowerTailMean(rolloutHistory[i], completedRollouts, cvarTailFraction);
+                effective2PlyWp = (1.0 - clampedCvarWeight) * avg2PlyWp + clampedCvarWeight * cvarWp;
+            }
+            finalScores[i] = (completedRollouts * effective2PlyWp + priorWeight * onePlyWps[i])
                     / (completedRollouts + priorWeight);
 
             MoveCandidate c = shortlist.get(i);
@@ -425,13 +477,15 @@ public class MonteCarloSimmer {
      * Tight funnel: keeps at most K (default 4) legal candidates within 3.5% WinProb of #1,
      * ensuring the top guard-passing EXCHANGE candidate is included if within 3.5% of #1.
      */
-    private static List<MoveCandidate> buildShortlist(List<MoveCandidate> legal, int tilesInBag, int k) {
+    private static List<MoveCandidate> buildShortlist(List<MoveCandidate> legal, int tilesInBag, int k,
+                                                      Map<MoveCandidate, Double> priorOverrides) {
         if (legal.isEmpty()) {
             return Collections.emptyList();
         }
 
         MoveCandidate top1 = legal.get(0);
-        boolean hasWp = (top1.winProb >= 0.0);
+        double top1Prior = lookupPrior(top1, priorOverrides);
+        boolean hasWp = (top1Prior >= 0.0);
 
         List<MoveCandidate> shortlist = new ArrayList<>(Math.min(k, legal.size()));
         shortlist.add(top1);
@@ -439,7 +493,8 @@ public class MonteCarloSimmer {
 
         for (int i = 1; i < legal.size() && shortlist.size() < k; i++) {
             MoveCandidate c = legal.get(i);
-            if (hasWp && (c.winProb < 0.0 || (top1.winProb - c.winProb) > CANDIDATE_FUNNEL_GAP)) {
+            double cPrior = lookupPrior(c, priorOverrides);
+            if (hasWp && (cPrior < 0.0 || (top1Prior - cPrior) > CANDIDATE_FUNNEL_GAP)) {
                 continue;
             }
             shortlist.add(c);
@@ -454,7 +509,8 @@ public class MonteCarloSimmer {
             for (int i = 1; i < legal.size(); i++) {
                 MoveCandidate c = legal.get(i);
                 if (c.actionType == MoveCandidate.ACTION_EXCHANGE) {
-                    if (!hasWp || (c.winProb >= 0.0 && (top1.winProb - c.winProb) <= EXCHANGE_INCLUDE_WIN_PROB_GAP)) {
+                    double cPrior = lookupPrior(c, priorOverrides);
+                    if (!hasWp || (cPrior >= 0.0 && (top1Prior - cPrior) <= EXCHANGE_INCLUDE_WIN_PROB_GAP)) {
                         bestExchange = c;
                     }
                     break;
@@ -470,6 +526,26 @@ public class MonteCarloSimmer {
         }
 
         return shortlist;
+    }
+
+    private static double lookupPrior(MoveCandidate c, Map<MoveCandidate, Double> priorOverrides) {
+        if (priorOverrides != null) {
+            Double ov = priorOverrides.get(c);
+            if (ov != null) return ov;
+        }
+        return c.winProb;
+    }
+
+    private static double computeLowerTailMean(double[] values, int count, double tailFraction) {
+        if (count <= 0) return 0.0;
+        double[] sorted = Arrays.copyOf(values, count);
+        Arrays.sort(sorted);
+        int tailCount = Math.max(1, (int) Math.ceil(count * tailFraction));
+        double sum = 0.0;
+        for (int i = 0; i < tailCount; i++) {
+            sum += sorted[i];
+        }
+        return sum / tailCount;
     }
 
     /**
@@ -626,9 +702,9 @@ public class MonteCarloSimmer {
         return result;
     }
 
-    private double safeOnePlyWinProb(MoveCandidate c, int myScore, int oppScore) {
-        if (c.winProb >= 0.0) {
-            return c.winProb;
+    private double safePriorWinProb(MoveCandidate c, double rawPrior, int myScore, int oppScore) {
+        if (rawPrior >= 0.0) {
+            return rawPrior;
         }
         return sigmoidFallback((myScore + c.rawScore) - oppScore);
     }
