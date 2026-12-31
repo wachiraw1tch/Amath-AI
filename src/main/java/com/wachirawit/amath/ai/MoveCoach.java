@@ -2,7 +2,6 @@ package com.wachirawit.amath.ai;
 
 import com.wachirawit.amath.engine.ScoreCalculator;
 import com.wachirawit.amath.model.Board;
-import com.wachirawit.amath.model.CellType;
 import com.wachirawit.amath.model.Tile;
 import com.wachirawit.amath.ui.GameController;
 import com.wachirawit.amath.ui.GameController.PlacementRecord;
@@ -13,8 +12,11 @@ public class MoveCoach {
 
     private static final long COACH_TIME_BUDGET_MS = 550;
     private final WinProbEvaluator winProbEvaluator;
+    private final MoveGeneratorV2 generatorV2;
+    private final MoveEvaluatorV2 evaluatorV2;
 
     public enum Grade {
+        BRILLIANT("!! BRILLIANT", "#06B6D4", "#083344"),
         BEST("★ BEST MOVE", "#10B981", "#064E3B"),
         EXCELLENT("✓ EXCELLENT", "#22C55E", "#14532D"),
         GOOD("✓ GOOD", "#38BDF8", "#0C4A6E"),
@@ -85,7 +87,7 @@ public class MoveCoach {
         public final String bestSummary;
         public final double playerWinProb;
         public final double bestWinProb;
-        public final double winProbDeltaPct; // player - best (ค่าลบ = เสียโอกาสชนะ)
+        public final double winProbDeltaPct; // player - best (signed: positive = player beat AI)
         public final List<String> reasons;
         public final List<MoveGhost> bestMoveGhosts;
 
@@ -105,51 +107,78 @@ public class MoveCoach {
 
     public MoveCoach() {
         this.winProbEvaluator = WinProbEvaluator.loadDefault();
+        this.generatorV2 = new MoveGeneratorV2();
+        this.evaluatorV2 = new MoveEvaluatorV2(
+                this.winProbEvaluator,
+                MoveEvaluatorV2.DEFAULT_TOP_K_PLAY,
+                MoveEvaluatorV2.DEFAULT_TOP_K_EXCHANGE
+        );
     }
 
     public boolean isMlModelLoaded() {
         return winProbEvaluator != null;
     }
 
-    /** ทำนายโอกาสชนะของผู้เล่นทันทีหลังเดิน (ใช้เวลา < 0.1ms สำหรับอัปเดต Eval Bar) */
+    /** Predicts player's win probability immediately after moving (used for Eval Bar & Coach). */
     public double quickPredictPlayerWinProb(TurnSnapshot snap) {
         int tilesUsed = (snap.actionType == 2) ? snap.playerPlacements.size()
                 : (snap.actionType == 1 ? snap.swappedTiles.size() : 0);
         int scoreAfter = snap.playerScoreBefore + snap.rawScore;
-        double[] feats = buildFeatures(
+        int scoreDiff = scoreAfter - snap.botScoreBefore;
+
+        if (snap.actionType == MoveCandidate.ACTION_EXCHANGE && snap.bagRemBefore >= GameController.MIN_BAG_TO_SWAP) {
+            return evaluatorV2.evaluateExchangeWinProb(
+                    snap.preBoard, snap.postRackBeforeDraw, snap.swappedTiles, tilesUsed,
+                    true, snap.turnNum, snap.bagRemBefore, scoreDiff
+            );
+        }
+
+        double[] feats = FeatureExtractor.buildFeatures(
                 true, snap.turnNum, snap.bagRemBefore,
-                scoreAfter - snap.botScoreBefore,
-                snap.actionType, snap.rawScore, tilesUsed,
+                scoreDiff, snap.actionType, snap.rawScore, tilesUsed,
                 snap.playerPlacements, snap.postRackBeforeDraw, snap.postBoard
         );
-        return predictSafe(feats, scoreAfter - snap.botScoreBefore);
+        return predictSafe(feats, scoreDiff);
     }
 
-    /** ทำนายโอกาสชนะของ "ผู้เล่น" หลังบอทเดินเสร็จ */
+    /** Predicts the player's win probability right after the bot finishes its turn. */
     public double predictPlayerWinProbAfterBotMove(Board boardAfterBot, List<Tile> botRackBeforeDraw,
                                                    List<PlacementRecord> botPlacements, int botActionType,
                                                    int botRawScore, int botTilesUsed, int bagRemBefore,
                                                    int botScoreAfter, int playerScore, int turnNum) {
-        double[] botFeats = buildFeatures(
-                false, turnNum, bagRemBefore,
-                botScoreAfter - playerScore,
-                botActionType, botRawScore, botTilesUsed,
-                botPlacements, botRackBeforeDraw, boardAfterBot
-        );
-        double botWinProb = predictSafe(botFeats, botScoreAfter - playerScore);
+        int botScoreDiff = botScoreAfter - playerScore;
+        double botWinProb;
+
+        if (botActionType == MoveCandidate.ACTION_EXCHANGE && bagRemBefore >= GameController.MIN_BAG_TO_SWAP) {
+            botWinProb = evaluatorV2.evaluateExchangeWinProb(
+                    boardAfterBot, botRackBeforeDraw, Collections.emptyList(), botTilesUsed,
+                    false, turnNum, bagRemBefore, botScoreDiff
+            );
+        } else {
+            double[] botFeats = FeatureExtractor.buildFeatures(
+                    false, turnNum, bagRemBefore,
+                    botScoreDiff, botActionType, botRawScore, botTilesUsed,
+                    botPlacements, botRackBeforeDraw, boardAfterBot
+            );
+            botWinProb = predictSafe(botFeats, botScoreDiff);
+        }
         return 1.0 - botWinProb;
     }
 
-    /** วิเคราะห์ตาเดินผู้เล่นเทียบกับ HeuristicBot V1 แบบเต็มรูปแบบ */
+    /** Analyzes the player's turn against BotV2 (MoveGeneratorV2 + MoveEvaluatorV2). */
     public CoachReport analyzePlayerTurn(TurnSnapshot snap) {
         double playerWinProb = quickPredictPlayerWinProb(snap);
 
-        // 1. จำลองให้ Coach Bot (V1) คิดหาท่าที่ดีที่สุดจากสถานะก่อนผู้เล่นเดิน
+        // 1. Run BotV2 (with MoveGeneratorV2 + MoveEvaluatorV2) on a cloned pre-move snapshot
         Board simBoard = cloneBoard(snap.preBoard);
         List<Tile> simRack = cloneRack(snap.preRack, true);
-        HeuristicBot coachBot = new HeuristicBot("Coach", 0.0, COACH_TIME_BUDGET_MS);
+        BotV2 coachBot = new BotV2("CoachV2", COACH_TIME_BUDGET_MS, generatorV2, evaluatorV2, false);
 
-        List<PlacementRecord> bestPlacements = coachBot.makeHeuristicMove(simBoard, simRack, snap.bagRemBefore);
+        List<PlacementRecord> bestPlacements = coachBot.makeMove(
+                simBoard, simRack, snap.bagRemBefore, true,
+                snap.turnNum, snap.playerScoreBefore, snap.botScoreBefore
+        );
+        MoveCandidate bestCand = coachBot.getLastChosenCandidate();
 
         int bestActionType;
         int bestRawScore = 0;
@@ -159,48 +188,61 @@ public class MoveCoach {
         List<MoveGhost> ghosts = new ArrayList<>();
 
         if (!bestPlacements.isEmpty()) {
-            bestActionType = 2;
+            bestActionType = MoveCandidate.ACTION_PLAY;
             bestRawScore = ScoreCalculator.calculateScore(bestPlacements, simBoard);
             bestTilesUsed = bestPlacements.size();
-            bestLeaveRack = simRack; // makeHeuristicMove ดึงเบี้ยที่วางออกจาก simRack แล้ว
+            bestLeaveRack = simRack;
             for (PlacementRecord p : bestPlacements) {
                 boolean isBlank = (p.tile.getType() == Tile.Type.BLANK || p.tile.getFaceValue().isEmpty());
                 ghosts.add(new MoveGhost(p.row, p.col, p.tile.getEffectiveValue(), isBlank));
             }
-        } else if (snap.bagRemBefore >= GameController.MIN_BAG_TO_SWAP) {
-            bestActionType = 1;
-            List<Integer> swapIdx = new ArrayList<>(coachBot.chooseTilesToSwap(simRack));
-            if (swapIdx.size() > snap.bagRemBefore) {
-                swapIdx = new ArrayList<>(swapIdx.subList(0, snap.bagRemBefore));
-            }
-            Set<Integer> swapSet = new HashSet<>(swapIdx);
-            bestLeaveRack = new ArrayList<>();
-            for (int i = 0; i < simRack.size(); i++) {
-                if (swapSet.contains(i)) bestSwappedTiles.add(simRack.get(i));
-                else bestLeaveRack.add(simRack.get(i));
-            }
-            bestTilesUsed = bestSwappedTiles.size();
         } else {
-            bestActionType = 0;
-            bestLeaveRack = simRack;
+            List<Integer> swapIdx = new ArrayList<>(coachBot.getLastSwapIndices());
+            if (snap.bagRemBefore >= GameController.MIN_BAG_TO_SWAP && !swapIdx.isEmpty()) {
+                bestActionType = MoveCandidate.ACTION_EXCHANGE;
+                if (swapIdx.size() > snap.bagRemBefore) {
+                    swapIdx = new ArrayList<>(swapIdx.subList(0, snap.bagRemBefore));
+                }
+                Set<Integer> swapSet = new HashSet<>(swapIdx);
+                bestLeaveRack = new ArrayList<>();
+                for (int i = 0; i < simRack.size(); i++) {
+                    if (swapSet.contains(i)) bestSwappedTiles.add(simRack.get(i));
+                    else bestLeaveRack.add(simRack.get(i));
+                }
+                bestTilesUsed = bestSwappedTiles.size();
+            } else {
+                bestActionType = MoveCandidate.ACTION_PASS;
+                bestLeaveRack = simRack;
+            }
         }
 
-        // 2. คำนวณ Win% ของท่าที่ดีที่สุดจาก AI
+        // 2. Compute AI best WinProb on the exact same scale
         int bestScoreAfter = snap.playerScoreBefore + bestRawScore;
-        double[] bestFeats = buildFeatures(
-                true, snap.turnNum, snap.bagRemBefore,
-                bestScoreAfter - snap.botScoreBefore,
-                bestActionType, bestRawScore, bestTilesUsed,
-                bestPlacements, bestLeaveRack, simBoard
-        );
-        double bestWinProb = predictSafe(bestFeats, bestScoreAfter - snap.botScoreBefore);
-        double winProbDeltaPct = (playerWinProb - bestWinProb) * 100.0;
+        int bestScoreDiff = bestScoreAfter - snap.botScoreBefore;
+        double bestWinProb;
+        if (bestCand != null && bestCand.winProb >= 0.0) {
+            bestWinProb = bestCand.winProb;
+        } else if (bestActionType == MoveCandidate.ACTION_EXCHANGE && snap.bagRemBefore >= GameController.MIN_BAG_TO_SWAP) {
+            bestWinProb = evaluatorV2.evaluateExchangeWinProb(
+                    snap.preBoard, bestLeaveRack, bestSwappedTiles, bestTilesUsed,
+                    true, snap.turnNum, snap.bagRemBefore, bestScoreDiff
+            );
+        } else {
+            double[] bestFeats = FeatureExtractor.buildFeatures(
+                    true, snap.turnNum, snap.bagRemBefore,
+                    bestScoreDiff, bestActionType, bestRawScore, bestTilesUsed,
+                    bestPlacements, bestLeaveRack, simBoard
+            );
+            bestWinProb = predictSafe(bestFeats, bestScoreDiff);
+        }
 
-        // 3. คำนวณองค์ประกอบเชิงกลยุทธ์เพื่อแจกแจงเหตุผลและให้เกรด
-        int playerBlanks = countUsedBlanks(snap.playerPlacements);
-        int bestBlanks = countUsedBlanks(bestPlacements);
-        int[] playerExp = countExposedMultipliers(snap.postBoard, snap.playerPlacements);
-        int[] bestExp = countExposedMultipliers(simBoard, bestPlacements);
+        // 3. Compute signed deltas BEFORE any clamping
+        double signedWinProbDeltaPct = (playerWinProb - bestWinProb) * 100.0;
+
+        int playerBlanks = FeatureExtractor.countUsedBlanks(snap.playerPlacements);
+        int bestBlanks = FeatureExtractor.countUsedBlanks(bestPlacements);
+        int[] playerExp = FeatureExtractor.countExposedMultipliers(snap.postBoard, snap.playerPlacements);
+        int[] bestExp = FeatureExtractor.countExposedMultipliers(simBoard, bestPlacements);
 
         double playerLeave = evalLeaveScore(snap.postRackBeforeDraw, playerBlanks, snap.bagRemBefore);
         double bestLeave = evalLeaveScore(bestLeaveRack, bestBlanks, snap.bagRemBefore);
@@ -212,39 +254,88 @@ public class MoveCoach {
                 ? (bestRawScore + bestLeave - bestExp[0] * 22.0 - bestExp[1] * 6.0)
                 : (bestLeave + (bestActionType == 1 ? 10.0 : 0.0));
 
-        double equityLoss = Math.max(0.0, bestEquity - playerEquity);
-        double winDrop = Math.max(0.0, (bestWinProb - playerWinProb) * 100.0);
-        boolean missedBingo = (bestActionType == 2 && bestTilesUsed == 8)
-                && !(snap.actionType == 2 && snap.playerPlacements.size() == 8);
+        double signedEquityDelta = playerEquity - bestEquity;
 
-        // 4. ตัดสินเกรด
-        Grade grade = determineGrade(snap.actionType, bestActionType, snap.rawScore, bestRawScore,
-                equityLoss, winDrop, missedBingo, playerLeave, playerBlanks);
+        int playerTilesUsed = (snap.actionType == 2) ? snap.playerPlacements.size() : snap.swappedTiles.size();
+        boolean playerBingo = (snap.actionType == 2 && snap.playerPlacements.size() == 8);
+        boolean aiBingo = (bestActionType == 2 && bestTilesUsed == 8);
+        boolean missedBingo = aiBingo && !playerBingo;
+        boolean foundMissedBingo = playerBingo && !aiBingo;
 
-        // ถ้าผู้เล่นเดินได้เกรด BEST หรือชนะท่าโค้ช ไม่ต้องแสดงค่าลบหลอกตา
-        if (grade == Grade.BEST && winProbDeltaPct > -1.0 && winProbDeltaPct < 0.0) {
-            winProbDeltaPct = 0.0;
-        }
-
-        // 5. สร้างคำอธิบายภาษาไทยแบบเจาะจง 4 แกน
-        List<String> reasons = buildReasons(
-                grade, snap, bestActionType, bestRawScore, bestTilesUsed,
-                bestPlacements, bestSwappedTiles, bestLeaveRack,
-                playerBlanks, bestBlanks, playerExp, bestExp,
-                playerLeave, bestLeave, missedBingo
+        // 4. Determine grade using signed deltas & Sanity Override
+        Grade grade = determineGrade(
+                snap.actionType, bestActionType,
+                snap.rawScore, bestRawScore,
+                signedWinProbDeltaPct, signedEquityDelta,
+                missedBingo, foundMissedBingo,
+                playerLeave, playerBlanks
         );
 
-        String playerSum = formatActionSummary(snap.actionType, snap.rawScore,
-                snap.actionType == 2 ? snap.playerPlacements.size() : snap.swappedTiles.size());
+        double displayDeltaPct = signedWinProbDeltaPct;
+        if ((grade == Grade.BEST || grade == Grade.BRILLIANT) && displayDeltaPct > -1.0 && displayDeltaPct < 0.0) {
+            displayDeltaPct = 0.0;
+        }
+
+        // 5. Build specific Thai coaching reasons (never criticizing a move that beat AI's best)
+        List<String> reasons = buildReasons(
+                grade, snap, bestActionType, bestRawScore, bestTilesUsed,
+                bestSwappedTiles, bestLeaveRack,
+                playerBlanks, bestBlanks, playerExp, bestExp,
+                playerLeave, bestLeave, missedBingo, foundMissedBingo,
+                signedWinProbDeltaPct, signedEquityDelta
+        );
+
+        String playerSum = formatActionSummary(snap.actionType, snap.rawScore, playerTilesUsed);
         String bestSum = formatActionSummary(bestActionType, bestRawScore, bestTilesUsed);
 
         return new CoachReport(grade, playerSum, bestSum, playerWinProb, bestWinProb,
-                winProbDeltaPct, reasons, ghosts);
+                displayDeltaPct, reasons, ghosts);
     }
 
     private Grade determineGrade(int pAct, int bAct, int pScore, int bScore,
-                                 double eqLoss, double winDrop, boolean missedBingo,
+                                 double signedWinProbDeltaPct, double signedEquityDelta,
+                                 boolean missedBingo, boolean foundMissedBingo,
                                  double pLeave, int pBlanks) {
+        // Sanity Override 1: Player found a Bingo that AI missed
+        if (foundMissedBingo && (signedWinProbDeltaPct >= -0.5 || pScore >= bScore)) {
+            return Grade.BRILLIANT;
+        }
+
+        // Sanity Override 2: AI's best was PASS -> player never gets INACCURACY/MISTAKE/BLUNDER
+        if (bAct == MoveCandidate.ACTION_PASS) {
+            if (pAct == MoveCandidate.ACTION_PLAY && (foundMissedBingo || signedWinProbDeltaPct >= 3.0)) {
+                return Grade.BRILLIANT;
+            }
+            if (signedWinProbDeltaPct >= 3.0) {
+                return Grade.BRILLIANT;
+            }
+            return Grade.BEST;
+        }
+
+        // Sanity Override 3: Player beat or matched AI on WinProb AND better/equal rawScore or equity
+        boolean betterScoreOrEquity = (signedEquityDelta >= 0.0)
+                || (pAct == MoveCandidate.ACTION_PLAY && pScore > bScore)
+                || (pAct == bAct && pScore >= bScore);
+        if (signedWinProbDeltaPct >= 0.0 && betterScoreOrEquity) {
+            if (signedWinProbDeltaPct >= 3.0 || foundMissedBingo) {
+                return Grade.BRILLIANT;
+            }
+            return Grade.BEST;
+        }
+
+        // Even if equity heuristic differed slightly, beating AI's WinProb by >= +3.0% is BRILLIANT,
+        // and any winProbDelta >= 0 never falls below GOOD.
+        if (signedWinProbDeltaPct >= 3.0) {
+            return Grade.BRILLIANT;
+        }
+        if (signedWinProbDeltaPct >= 0.0) {
+            return (signedEquityDelta >= -6.0) ? Grade.BEST : Grade.EXCELLENT;
+        }
+
+        // Now clamp losses for standard negative-delta grading
+        double winDrop = Math.max(0.0, -signedWinProbDeltaPct);
+        double eqLoss = Math.max(0.0, -signedEquityDelta);
+
         if (missedBingo && (bScore - pScore) >= 40) return Grade.BLUNDER;
         if (missedBingo && (bScore - pScore) >= 22) return Grade.MISTAKE;
 
@@ -260,7 +351,6 @@ public class MoveCoach {
             return Grade.BLUNDER;
         }
 
-        // ต่าง Action (เช่น เล่น vs เปลี่ยนเบี้ย)
         if (pAct == 2 && bAct == 1) {
             if (pBlanks > 0 && pScore < 42) return Grade.MISTAKE;
             if (pScore >= 24 && pLeave >= -4.0) return Grade.GOOD;
@@ -277,15 +367,31 @@ public class MoveCoach {
     }
 
     private List<String> buildReasons(Grade grade, TurnSnapshot snap, int bestAct, int bestScore,
-                                      int bestTilesUsed, List<PlacementRecord> bestPlacements,
-                                      List<Tile> bestSwapped, List<Tile> bestLeaveRack,
+                                      int bestTilesUsed, List<Tile> bestSwapped, List<Tile> bestLeaveRack,
                                       int pBlanks, int bBlanks, int[] pExp, int[] bExp,
-                                      double pLeave, double bLeave, boolean missedBingo) {
+                                      double pLeave, double bLeave, boolean missedBingo,
+                                      boolean foundMissedBingo, double signedWinProbDeltaPct,
+                                      double signedEquityDelta) {
         List<String> list = new ArrayList<>();
+
+        if (grade == Grade.BRILLIANT) {
+            if (foundMissedBingo) {
+                list.add(String.format("สุดยอด BRILLIANT! คุณหา BINGO (+%d แต้ม) เจอในจังหวะที่แม้แต่ AI ยังมองข้าม!", snap.rawScore));
+            } else if (signedWinProbDeltaPct >= 0.1) {
+                list.add(String.format("เดินได้เหนือชั้น! ท่าของคุณเหนือกว่าท่าอันดับ 1 ของ AI ถึง +%.1f%% โอกาสชนะ", signedWinProbDeltaPct));
+            } else {
+                list.add("เดินได้เฉียบขาดระดับ BRILLIANT คุมทั้งแต้มและจังหวะเกมได้สมบูรณ์แบบ");
+            }
+            return list;
+        }
 
         if (grade == Grade.BEST) {
             if (snap.actionType == 2 && snap.playerPlacements.size() == 8) {
                 list.add("สุดยอด! คุณหา BINGO เจอ (+40 โบนัส) กดแต้มเต็มศักยภาพ");
+            } else if (bestAct == 0 && snap.actionType == 2) {
+                list.add(String.format("ยอดเยี่ยม! คุณหาท่าลง +%d แต้มได้ในจังหวะที่ AI เลือก Pass", snap.rawScore));
+            } else if (signedWinProbDeltaPct > 0.5) {
+                list.add(String.format("เฉียบมาก! ท่าของคุณให้โอกาสชนะสูงกว่าท่าอันดับ 1 ของ AI (+%.1f%%)", signedWinProbDeltaPct));
             } else if (snap.actionType == 1) {
                 list.add("ตัดสินใจเปลี่ยนเบี้ยได้เฉียบขาด จังหวะนี้ปั้นมือใหม่คุ้มกว่าฝืนลง");
             } else if (snap.actionType == 0) {
@@ -296,8 +402,15 @@ public class MoveCoach {
             return list;
         }
 
+        // Never criticize a move that beat AI's best move
+        boolean beatAi = (signedWinProbDeltaPct >= 0.0) && (signedEquityDelta >= 0.0 || snap.rawScore >= bestScore);
+        if (beatAi) {
+            list.add("เดินได้ดีมาก! ท่าของคุณทำผลงานได้เหนือกว่าท่าแนะนำของ AI ในตานี้");
+            return list;
+        }
+
         if (missedBingo) {
-            list.add(String.format("พลาด BINGO! มีสมการ 8 ตัวซ่อนอยู่ทำได้ถึง +%d แต้ม (กดปุ่ม Show AI Move เพื่อดูตำแหน่ง)", bestScore));
+            list.add(String.format("พลาด BINGO! มีสมการ 8 ตัวซ่อนอยู่ทำได้ถึง +%d แต้ม (กดปุ่ม Show best move เพื่อดูตำแหน่ง)", bestScore));
         } else if (bestAct == 2 && snap.actionType == 2 && (bestScore - snap.rawScore) >= 12) {
             list.add(String.format("พลาดจังหวะทำแต้มดิบ: ท่าของคุณได้ +%d แต่ AI หาท่าที่ได้ถึง +%d แต้ม (+%d)",
                     snap.rawScore, bestScore, bestScore - snap.rawScore));
@@ -337,132 +450,11 @@ public class MoveCoach {
         return list;
     }
 
-    // =========================================================================
-    // FEATURE EXTRACTION (24 Features ตรงกับ train_amath_ml.py 100%)
-    // =========================================================================
-    private double[] buildFeatures(boolean actorIsFirst, int turnNum, int bagRemBefore,
-                                   int scoreDiff, int actionType, int rawScore, int tilesUsed,
-                                   List<PlacementRecord> placements, List<Tile> leaveRack, Board boardAfter) {
-        int usedBlanks = countUsedBlanks(placements);
-
-        int leaveCount = leaveRack.size();
-        int leaveBlanks = 0, leaveEq = 0, leaveAddSub = 0, leaveMulDiv = 0;
-        int leaveNums = 0, leaveHeavy = 0, leaveZeros = 0, leaveScoreSum = 0;
-        Map<String, Integer> dupCounts = new HashMap<>();
-
-        for (Tile t : leaveRack) {
-            String f = t.getFaceValue();
-            leaveScoreSum += t.getScore();
-            dupCounts.merge(f, 1, Integer::sum);
-
-            if (t.getType() == Tile.Type.BLANK || f.isEmpty()) {
-                leaveBlanks++;
-            } else if (t.getType() == Tile.Type.EQUALS) {
-                leaveEq++;
-            } else if (t.getType() == Tile.Type.OPERATOR) {
-                if (f.equals("+") || f.equals("-") || f.equals("+/-")) leaveAddSub++;
-                else leaveMulDiv++;
-            } else {
-                leaveNums++;
-                if (f.length() >= 2) leaveHeavy++;
-                if (f.equals("0")) leaveZeros++;
-            }
-        }
-
-        int leaveDups = 0;
-        for (int c : dupCounts.values()) {
-            if (c > 1) leaveDups += (c - 1);
-        }
-
-        int occupiedCells = 0, open3eAdj = 0, open2eAdj = 0;
-        int[][] dirs = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-        for (int r = 0; r < 15; r++) {
-            for (int c = 0; c < 15; c++) {
-                if (!boardAfter.isEmpty(r, c)) {
-                    occupiedCells++;
-                } else {
-                    CellType ct = boardAfter.getCellType(r, c);
-                    if (ct == CellType.TRIPLE_EQUATIONS || ct == CellType.DOUBLE_EQUATIONS) {
-                        boolean adj = false;
-                        for (int[] d : dirs) {
-                            int nr = r + d[0], nc = c + d[1];
-                            if (nr >= 0 && nr < 15 && nc >= 0 && nc < 15 && !boardAfter.isEmpty(nr, nc)) {
-                                adj = true;
-                                break;
-                            }
-                        }
-                        if (adj) {
-                            if (ct == CellType.TRIPLE_EQUATIONS) open3eAdj++;
-                            else open2eAdj++;
-                        }
-                    }
-                }
-            }
-        }
-
-        int[] exposed = countExposedMultipliers(boardAfter, placements);
-
-        return new double[]{
-                actorIsFirst ? 1.0 : 0.0,
-                turnNum,
-                bagRemBefore,
-                scoreDiff,
-                actionType,
-                rawScore,
-                tilesUsed,
-                (actionType == 2 && tilesUsed == 8) ? 1.0 : 0.0,
-                usedBlanks,
-                leaveCount,
-                leaveBlanks,
-                leaveEq,
-                leaveAddSub,
-                leaveMulDiv,
-                leaveNums,
-                leaveHeavy,
-                leaveZeros,
-                leaveDups,
-                leaveScoreSum,
-                occupiedCells,
-                open3eAdj,
-                open2eAdj,
-                exposed[0],
-                exposed[1]
-        };
-    }
-
     private double predictSafe(double[] feats, int scoreDiff) {
         if (winProbEvaluator != null) {
             return winProbEvaluator.predictWinProb(feats);
         }
         return 1.0 / (1.0 + Math.exp(-scoreDiff / 85.0));
-    }
-
-    private int[] countExposedMultipliers(Board boardAfter, List<PlacementRecord> placements) {
-        if (placements == null || placements.isEmpty()) return new int[]{0, 0};
-        Set<Integer> seen3e = new HashSet<>();
-        Set<Integer> seen2e = new HashSet<>();
-        int[][] dirs = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-        for (PlacementRecord p : placements) {
-            for (int[] d : dirs) {
-                int nr = p.row + d[0], nc = p.col + d[1];
-                if (nr >= 0 && nr < 15 && nc >= 0 && nc < 15 && boardAfter.isEmpty(nr, nc)) {
-                    CellType ct = boardAfter.getCellType(nr, nc);
-                    int key = nr * 15 + nc;
-                    if (ct == CellType.TRIPLE_EQUATIONS) seen3e.add(key);
-                    else if (ct == CellType.DOUBLE_EQUATIONS) seen2e.add(key);
-                }
-            }
-        }
-        return new int[]{seen3e.size(), seen2e.size()};
-    }
-
-    private int countUsedBlanks(List<PlacementRecord> placements) {
-        if (placements == null) return 0;
-        int c = 0;
-        for (PlacementRecord p : placements) {
-            if (p.tile.getType() == Tile.Type.BLANK || p.tile.getFaceValue().isEmpty()) c++;
-        }
-        return c;
     }
 
     private double evalLeaveScore(List<Tile> leaveRack, int usedBlanks, int bagRem) {
@@ -528,7 +520,7 @@ public class MoveCoach {
     }
 
     // =========================================================================
-    // DEEP CLONE HELPERS (ป้องกันการแก้ทับกระดาน/แร็คจริง)
+    // DEEP CLONE HELPERS
     // =========================================================================
     public static Board cloneBoard(Board src) {
         Board copy = new Board();

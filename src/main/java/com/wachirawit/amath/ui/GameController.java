@@ -1,6 +1,7 @@
 package com.wachirawit.amath.ui;
 
 import com.wachirawit.amath.ai.BaseBot;
+import com.wachirawit.amath.ai.BotV2;
 import com.wachirawit.amath.ai.HeuristicBot;
 import com.wachirawit.amath.ai.MoveCoach;
 import com.wachirawit.amath.engine.EquationValidator;
@@ -81,7 +82,7 @@ public class GameController {
         this.currentTurnPlacements = new ArrayList<>();
         this.lastBotPlacements = new ArrayList<>();
 
-        this.botBrain = new HeuristicBot("Bot", 0.0, 1500);
+        this.botBrain = new BotV2("BotV2", 1500);
         this.moveCoach = new MoveCoach();
 
         player.drawTiles(tilePool);
@@ -327,7 +328,84 @@ public class GameController {
         System.out.println("Bag Remaining : " + bagBefore);
         System.out.println("Rack BEFORE   : " + formatRack(bot.getRack()));
 
-        if (botBrain instanceof HeuristicBot) {
+        if (botBrain instanceof BotV2) {
+            BotV2 v2Bot = (BotV2) botBrain;
+            List<PlacementRecord> botPlacements = v2Bot.makeMove(
+                    board, bot.getRack(), bagBefore, false,
+                    turnNumber + 1, bot.getScore(), player.getScore()
+            );
+            turnNumber++;
+
+            if (!botPlacements.isEmpty()) {
+                int turnScore = ScoreCalculator.calculateScore(botPlacements, board);
+                bot.addScore(turnScore);
+                lastBotPlacements.addAll(botPlacements);
+                consecutivePasses = 0;
+
+                playerWinProb = moveCoach.predictPlayerWinProbAfterBotMove(
+                        board, bot.getRack(), botPlacements, 2, turnScore, botPlacements.size(),
+                        bagBefore, bot.getScore(), player.getScore(), turnNumber
+                );
+                recordEvalPoint(turnNumber, playerWinProb, false,
+                        String.format("T%d Bot: +%d%s", turnNumber, turnScore, botPlacements.size() == 8 ? " [BINGO]" : ""));
+                lastBotSummary = String.format("Bot played %s for +%d points%s",
+                        tileCount(botPlacements.size()), turnScore, botPlacements.size() == 8 ? " [BINGO!]" : "");
+                addLog(String.format("T%d Bot: PLAY +%d (%s)%s",
+                        turnNumber, turnScore, tileCount(botPlacements.size()), botPlacements.size() == 8 ? " [BINGO]" : ""));
+
+                StringBuilder placedStr = new StringBuilder();
+                for (PlacementRecord p : botPlacements) {
+                    String val = p.tile.getFaceValue().isEmpty() ? "BLANK(" + p.tile.getEffectiveValue() + ")" : p.tile.getEffectiveValue();
+                    placedStr.append(String.format("%s@(%d,%d) ", val, p.row, p.col));
+                }
+
+                System.out.println("Action        : PLAY (" + botPlacements.size() + " tiles)" + (botPlacements.size() == 8 ? " [BINGO!]" : ""));
+                System.out.println("Placed        : " + placedStr.toString().trim());
+                System.out.println("Turn Score    : +" + turnScore + " (Total: " + bot.getScore() + ")");
+                System.out.println("Rack LEAVE    : " + formatRack(bot.getRack()));
+
+                bot.drawTiles(tilePool);
+            } else {
+                List<Integer> toSwap = new ArrayList<>(v2Bot.getLastSwapIndices());
+                if (bagBefore >= MIN_BAG_TO_SWAP && !toSwap.isEmpty()) {
+                    if (toSwap.size() > bagBefore) {
+                        toSwap = new ArrayList<>(toSwap.subList(0, bagBefore));
+                    }
+
+                    List<Tile> swappedTiles = new ArrayList<>();
+                    List<Tile> keptTiles = new ArrayList<>();
+                    for (int i = 0; i < bot.getRack().size(); i++) {
+                        if (toSwap.contains(i)) swappedTiles.add(bot.getRack().get(i));
+                        else keptTiles.add(bot.getRack().get(i));
+                    }
+
+                    playerWinProb = moveCoach.predictPlayerWinProbAfterBotMove(
+                            board, keptTiles, new ArrayList<>(), 1, 0, toSwap.size(),
+                            bagBefore, bot.getScore(), player.getScore(), turnNumber
+                    );
+                    recordEvalPoint(turnNumber, playerWinProb, false, "T" + turnNumber + " Bot: SWAP (" + toSwap.size() + ")");
+                    System.out.println("Action        : SWAP (" + toSwap.size() + " tiles)");
+                    System.out.println("Swapped OUT   : " + formatRack(swappedTiles));
+
+                    swapTilesForBot(toSwap);
+                    consecutivePasses = 0;
+                    lastBotSummary = "Bot exchanged " + tileCount(toSwap.size());
+                    addLog("T" + turnNumber + " Bot: EXCHANGE (" + tileCount(toSwap.size()) + ")");
+                    System.out.println("Rack AFTER    : " + formatRack(bot.getRack()));
+                } else {
+                    consecutivePasses++;
+                    playerWinProb = moveCoach.predictPlayerWinProbAfterBotMove(
+                            board, bot.getRack(), new ArrayList<>(), 0, 0, 0,
+                            bagBefore, bot.getScore(), player.getScore(), turnNumber
+                    );
+                    recordEvalPoint(turnNumber, playerWinProb, false, "T" + turnNumber + " Bot: PASS");
+                    lastBotSummary = "Bot passed (" + consecutivePasses + " of " + MAX_CONSECUTIVE_PASSES + " passes in a row)";
+                    addLog("T" + turnNumber + " Bot: PASS");
+                    System.out.println("Action        : PASS (Bag: " + bagBefore + " | Consecutive Passes: "
+                            + consecutivePasses + "/" + MAX_CONSECUTIVE_PASSES + ")");
+                }
+            }
+        } else if (botBrain instanceof HeuristicBot) {
             HeuristicBot hBot = (HeuristicBot) botBrain;
             List<PlacementRecord> botPlacements = hBot.makeHeuristicMove(board, bot.getRack(), bagBefore);
             turnNumber++;
