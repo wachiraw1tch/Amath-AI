@@ -20,6 +20,7 @@ public class MoveGeneratorV2 {
     private static final long RAT_OFFSET = 100_000_000L;
     private static final long DEN_MASK = (1L << 21) - 1L;
     private static final long ZERO_KEY = encodeRational(0, 1);
+    private static final long ONE_KEY = encodeRational(1, 1);
 
     private static final String[] BLANK_ALL_CHOICES = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "+", "-", "x", "÷"};
     private static final String[] BLANK_NUM_CHOICES = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
@@ -338,6 +339,8 @@ public class MoveGeneratorV2 {
                 if (!existingLines.isEmpty()) {
                     searchEqualsExtensions(workBoard, rack, profile, existingLines, rackOnlyExprs, tilesInBag, rawPlayMoves);
                     searchArithmeticExtensions(workBoard, rack, profile, existingLines, rackOnlyExprs, tilesInBag, deadline, budget, rawPlayMoves);
+                    searchMultiplicativeIdentityExtensions(workBoard, rack, profile, existingLines, rackOnlyExprs, tilesInBag, deadline, rawPlayMoves);
+                    searchBalancedTwoEndedExtensions(workBoard, rack, profile, existingLines, rackOnlyExprs, tilesInBag, deadline, rawPlayMoves);
                     searchLeftPrefixAndBridgeExtensions(workBoard, rack, profile, existingLines, rackOnlyExprs, tilesInBag, deadline, rawPlayMoves);
                     searchEquationTransformations(workBoard, rack, profile, existingLines, rackOnlyExprs, tilesInBag, deadline, rawPlayMoves);
                 }
@@ -346,8 +349,9 @@ public class MoveGeneratorV2 {
                 searchMultiAnchorBridges(workBoard, rack, profile, rackOnlyExprs, tilesInBag, deadline, budget, rawPlayMoves);
             }
 
-            // 4. Optimize top PLAY moves via commutative swaps for 2P/3P multipliers
+            // 4. Priority 4: Deduplicate BEFORE sorting/slicing Top-K for commutative optimizer
             if (!rawPlayMoves.isEmpty()) {
+                rawPlayMoves = deduplicateRawPlayMoves(rack, rawPlayMoves);
                 rawPlayMoves.sort((a, b) -> {
                     int cmp = Double.compare(b.equity, a.equity);
                     return (cmp != 0) ? cmp : Integer.compare(b.rawScore, a.rawScore);
@@ -355,11 +359,11 @@ public class MoveGeneratorV2 {
                 optimizeTopCandidateMoves(workBoard, rack, rawPlayMoves, tilesInBag);
             }
 
-            // 5. Deduplicate PLAY moves and convert to MoveCandidate DTOs
+            // 5. Final canonical deduplication of PLAY moves -> MoveCandidate DTOs
             Map<String, MoveCandidate> dedupedPlays = new LinkedHashMap<>();
             for (RawPlayMove mv : rawPlayMoves) {
                 MoveCandidate cand = toPlayCandidate(rack, mv);
-                String sig = buildLayoutSignature(cand.placements, cand.chosenValues);
+                String sig = buildCanonicalPlaySignature(cand.placements, cand.chosenValues, cand.leaveRack);
                 MoveCandidate existing = dedupedPlays.get(sig);
                 if (existing == null
                         || cand.heuristicEquity > existing.heuristicEquity
@@ -433,14 +437,46 @@ public class MoveGeneratorV2 {
         return MoveCandidate.play(sortedPlacements, sortedChosen, leaveRack, mv.rawScore, mv.equity, mv.eqText);
     }
 
-    private String buildLayoutSignature(List<PlacementRecord> placements, List<String> chosenValues) {
-        StringBuilder sb = new StringBuilder(placements.size() * 12);
-        for (int i = 0; i < placements.size(); i++) {
-            PlacementRecord p = placements.get(i);
-            String ch = chosenValues.get(i);
+    private List<RawPlayMove> deduplicateRawPlayMoves(List<Tile> rack, List<RawPlayMove> rawMoves) {
+        Map<String, RawPlayMove> bestBySig = new LinkedHashMap<>(rawMoves.size());
+        for (RawPlayMove mv : rawMoves) {
+            MoveCandidate tmp = toPlayCandidate(rack, mv);
+            String sig = buildCanonicalPlaySignature(tmp.placements, tmp.chosenValues, tmp.leaveRack);
+            RawPlayMove existing = bestBySig.get(sig);
+            if (existing == null
+                    || mv.equity > existing.equity
+                    || (mv.equity == existing.equity && mv.rawScore > existing.rawScore)) {
+                bestBySig.put(sig, mv);
+            }
+        }
+        return new ArrayList<>(bestBySig.values());
+    }
+
+    /**
+     * Canonical placement signature: sorted (row, col, effectiveVal) + sorted leaveRack (face, score).
+     * Collapses exact duplicates as well as redundant same-effectiveVal tile swaps on normal cells,
+     * ensuring strictly unique (row, col, tileFace, chosenValue, tileScore) and (row, col, effectiveVal, tileScore)
+     * signatures while keeping the highest-equity / highest-rawScore tile assignment.
+     */
+    private String buildCanonicalPlaySignature(List<PlacementRecord> sortedPlacements,
+                                               List<String> sortedChosen,
+                                               List<Tile> leaveRack) {
+        StringBuilder sb = new StringBuilder(sortedPlacements.size() * 12 + 24);
+        for (int i = 0; i < sortedPlacements.size(); i++) {
+            PlacementRecord p = sortedPlacements.get(i);
+            String ch = sortedChosen.get(i);
             String eff = (ch != null) ? ch : p.tile.getFaceValue();
-            sb.append(p.row).append(',').append(p.col).append(':')
-              .append(eff).append('#').append(p.tile.getScore()).append(';');
+            sb.append(p.row).append(',').append(p.col).append(':').append(eff).append(';');
+        }
+        if (leaveRack != null && !leaveRack.isEmpty()) {
+            String[] leaveKeys = new String[leaveRack.size()];
+            for (int i = 0; i < leaveRack.size(); i++) {
+                Tile t = leaveRack.get(i);
+                leaveKeys[i] = t.getFaceValue() + "#" + t.getScore();
+            }
+            Arrays.sort(leaveKeys);
+            sb.append('|');
+            for (String lk : leaveKeys) sb.append(lk).append(',');
         }
         return sb.toString();
     }
@@ -508,6 +544,7 @@ public class MoveGeneratorV2 {
                     }
                     long posSig = (maxS >= 3 || minS == 0) ? (((long) maxPos << 3) | minPos) : 0L;
                     long uniqueKey = e.freqMask ^ (posSig * 0x9E3779B97F4A7C15L);
+                    if (e.tokens[0].equals("-")) uniqueKey ^= 0x517CC1B727220A95L;
                     if (requireBoard) uniqueKey ^= ((long) (e.boardPos + 1) * 0xBF58476D1CE4E5B9L);
 
                     if (seenMasks.add(uniqueKey)) {
@@ -1111,7 +1148,7 @@ public class MoveGeneratorV2 {
             chosenVals.add(bridgeChosen);
         }
 
-        if (EquationValidator.isValid(board)) {
+        if (validatePerpLines(board, placements, line.isHoriz) && EquationValidator.isValid(board)) {
             int rawScore = ScoreCalculator.calculateScore(placements, board);
             double leave = evaluateRackLeaveV2(rack, placements, tilesInBag);
             double endgameBonus = (tilesInBag == 0 && placements.size() == rack.size()) ? 25.0 : 0.0;
@@ -1420,13 +1457,399 @@ public class MoveGeneratorV2 {
             chosenVals.add(tailExpr.chosenVals[k]);
         }
 
-        if (EquationValidator.isValid(board)) {
+        if (validatePerpLines(board, placements, line.isHoriz) && EquationValidator.isValid(board)) {
             int rawScore = ScoreCalculator.calculateScore(placements, board);
             double leave = evaluateRackLeaveV2(rack, placements, tilesInBag);
             double endgameBonus = (tilesInBag == 0 && placements.size() == rack.size()) ? 25.0 : 0.0;
             double defPenalty = calculateDefensivePenalty(board, placements);
             double equity = rawScore + leave + endgameBonus - defPenalty;
             String preview = readMainLineEquation(board, line.isHoriz, line.fixed, prePos);
+            outMoves.add(new RawPlayMove(placements, chosenVals, rawScore, equity, preview));
+        }
+
+        for (PlacementRecord p : placements) {
+            board.placeTile(p.row, p.col, null);
+            p.tile.setChosenValue(null);
+        }
+    }
+
+    // =========================================================================
+    // 3A. MULTIPLICATIVE IDENTITY EXTENSIONS (1x prefix, x1 / ÷1 suffix)
+    // =========================================================================
+    private void searchMultiplicativeIdentityExtensions(Board board, List<Tile> rack, RackProfile profile,
+                                                        List<BoardEqLine> lines, Map<Long, List<Expr>> rackExprs,
+                                                        int tilesInBag, long deadline, List<RawPlayMove> outMoves) {
+        List<int[]> mulDivOps = getMulDivTypeChoices(profile);
+        if (mulDivOps.isEmpty()) return;
+
+        List<Expr> rawOnes = rackExprs.get(ONE_KEY);
+        if (rawOnes == null || rawOnes.isEmpty()) return;
+
+        // Only pure multiplicative expressions equal to 1 (no + or - inside, no unary '-')
+        // so operator precedence preserves the target term identically (e.g. 1x15+14 == 15+14).
+        List<Expr> oneFactors = new ArrayList<>();
+        for (Expr e : rawOnes) {
+            if (!e.tokens[0].equals("-") && !containsAddSub(e.tokens)) {
+                oneFactors.add(e);
+            }
+        }
+        if (oneFactors.isEmpty()) return;
+
+        List<int[]> mulOnlyOps = new ArrayList<>();
+        for (int[] opC : mulDivOps) {
+            if (opC[1] == 2) mulOnlyOps.add(opC); // 'x'
+        }
+
+        for (BoardEqLine line : lines) {
+            if (System.currentTimeMillis() > deadline) break;
+
+            int leftEmpty = countEmptyRun(board, line.isHoriz, line.fixed, line.start - 1, -1);
+            int rightEmpty = countEmptyRun(board, line.isHoriz, line.fixed, line.end + 1, 1);
+
+            boolean canPrefix = leftEmpty >= 2
+                    && !mulOnlyOps.isEmpty()
+                    && !line.leftTokens.isEmpty()
+                    && !isOperatorStr(line.leftTokens.get(0));
+            boolean canSuffix = rightEmpty >= 2
+                    && !line.rightTokens.isEmpty()
+                    && !isOperatorStr(line.rightTokens.get(line.rightTokens.size() - 1));
+
+            if (!canPrefix && !canSuffix) continue;
+
+            // Prefix: [e1] [x] before line.start (NOT gated on leftIsSingleTerm)
+            if (canPrefix) {
+                for (int[] mulOp : mulOnlyOps) {
+                    int opType = mulOp[0];
+                    String opCh = isSpecialTile(profile.sampleTile[opType]) ? "x" : null;
+                    long opMask = profile.unitMask(opType);
+
+                    int tried = 0;
+                    for (Expr e1 : oneFactors) {
+                        int preLen = e1.tokens.length + 1;
+                        if (preLen > leftEmpty) continue;
+                        if (!profile.fitsRack(e1.freqMask + opMask)) continue;
+                        if (++tried > 12) break;
+
+                        int[] pTids = new int[preLen];
+                        String[] pChs = new String[preLen];
+                        System.arraycopy(e1.typeIds, 0, pTids, 0, e1.tokens.length);
+                        System.arraycopy(e1.chosenVals, 0, pChs, 0, e1.tokens.length);
+                        pTids[preLen - 1] = opType;
+                        pChs[preLen - 1] = opCh;
+
+                        int preStart = line.start - preLen;
+                        if (preStart == 0 || isEmptyAt(board, line.isHoriz, line.fixed, preStart - 1)) {
+                            tryPlaceRawByTypes(board, rack, profile, line.isHoriz, line.fixed, preStart, pTids, pChs, tilesInBag, outMoves);
+                        }
+
+                        // Optional two-ended multiplicative identity: [e1][x] [line] [x/÷][e2]
+                        if (canSuffix && tried <= 4) {
+                            long leftMask = e1.freqMask + opMask;
+                            for (int[] rOp : mulDivOps) {
+                                int rOpType = rOp[0];
+                                String rOpStr = opCodeToStr(rOp[1]);
+                                String rOpCh = isSpecialTile(profile.sampleTile[rOpType]) ? rOpStr : null;
+                                long mWithROp = leftMask + profile.unitMask(rOpType);
+                                if (!profile.fitsRack(mWithROp)) continue;
+
+                                int rTried = 0;
+                                for (Expr e2 : oneFactors) {
+                                    int sufLen = 1 + e2.tokens.length;
+                                    if (sufLen > rightEmpty) continue;
+                                    if (!profile.fitsRack(mWithROp + e2.freqMask)) continue;
+                                    if (++rTried > 4) break;
+
+                                    int[] sTids = new int[sufLen];
+                                    String[] sChs = new String[sufLen];
+                                    sTids[0] = rOpType;
+                                    sChs[0] = rOpCh;
+                                    System.arraycopy(e2.typeIds, 0, sTids, 1, e2.tokens.length);
+                                    System.arraycopy(e2.chosenVals, 0, sChs, 1, e2.tokens.length);
+                                    tryPlaceGeneralTwoEnded(board, rack, profile, line, pTids, pChs, sTids, sChs, tilesInBag, outMoves);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Suffix: [x or ÷] [e1] after line.end
+            if (canSuffix) {
+                for (int[] rOp : mulDivOps) {
+                    int opType = rOp[0];
+                    String opStr = opCodeToStr(rOp[1]);
+                    String opCh = isSpecialTile(profile.sampleTile[opType]) ? opStr : null;
+                    long opMask = profile.unitMask(opType);
+
+                    int tried = 0;
+                    for (Expr e1 : oneFactors) {
+                        int sufLen = 1 + e1.tokens.length;
+                        if (sufLen > rightEmpty) continue;
+                        if (!profile.fitsRack(e1.freqMask + opMask)) continue;
+                        if (++tried > 12) break;
+
+                        int[] sTids = new int[sufLen];
+                        String[] sChs = new String[sufLen];
+                        sTids[0] = opType;
+                        sChs[0] = opCh;
+                        System.arraycopy(e1.typeIds, 0, sTids, 1, e1.tokens.length);
+                        System.arraycopy(e1.chosenVals, 0, sChs, 1, e1.tokens.length);
+
+                        int sufEnd = line.end + sufLen;
+                        if (sufEnd < 15 && (sufEnd + 1 == 15 || isEmptyAt(board, line.isHoriz, line.fixed, sufEnd + 1))) {
+                            tryPlaceRawByTypes(board, rack, profile, line.isHoriz, line.fixed, line.end + 1, sTids, sChs, tilesInBag, outMoves);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // 3B. BALANCED TWO-ENDED ARITHMETIC EXTENSIONS (e.g. [15+][14=6+8][-16+31])
+    // =========================================================================
+    private void searchBalancedTwoEndedExtensions(Board board, List<Tile> rack, RackProfile profile,
+                                                  List<BoardEqLine> lines, Map<Long, List<Expr>> rackExprs,
+                                                  int tilesInBag, long deadline, List<RawPlayMove> outMoves) {
+        if (rack.size() < 4) return;
+        List<int[]> addSubOps = getAddSubTypeChoices(profile);
+        if (addSubOps.isEmpty()) return;
+
+        // Filter and prioritize lines by open 3E/2E multiplier potential on their extension runs
+        List<BoardEqLine> eligible = new ArrayList<>();
+        Map<BoardEqLine, Integer> priorityMap = new IdentityHashMap<>();
+        for (BoardEqLine line : lines) {
+            if (line.eqCount != 1) continue;
+            if (line.leftTokens.isEmpty() || isOperatorStr(line.leftTokens.get(0))) continue;
+            int leftEmpty = countEmptyRun(board, line.isHoriz, line.fixed, line.start - 1, -1);
+            int rightEmpty = countEmptyRun(board, line.isHoriz, line.fixed, line.end + 1, 1);
+            if (leftEmpty < 2 || rightEmpty < 2) continue;
+            eligible.add(line);
+            priorityMap.put(line, calcTwoEndedBonusPotential(board, line, leftEmpty, rightEmpty));
+        }
+        if (eligible.isEmpty()) return;
+        eligible.sort((a, b) -> Integer.compare(priorityMap.get(b), priorityMap.get(a)));
+
+        // Collect non-zero rack expressions for left prefix across ALL lengths (1..rack.size()-3).
+        // Never truncate short 1-2 tile prefixes (like "15"), which pair with long 5-6 tile suffixes for Bingos!
+        int maxAllowedLeftLen = Math.max(1, rack.size() - 3);
+        @SuppressWarnings("unchecked")
+        List<Expr>[] leftByLen = new List[maxAllowedLeftLen + 1];
+        for (int l = 1; l <= maxAllowedLeftLen; l++) leftByLen[l] = new ArrayList<>();
+        for (Map.Entry<Long, List<Expr>> entry : rackExprs.entrySet()) {
+            if (entry.getKey() == ZERO_KEY) continue;
+            for (Expr e : entry.getValue()) {
+                if (e.tokens.length <= maxAllowedLeftLen) {
+                    leftByLen[e.tokens.length].add(e);
+                }
+            }
+        }
+        int[] perLenCap = {0, 80, 160, 200, 180, 150, 100};
+        List<Expr> leftCandidates = new ArrayList<>();
+        for (int l = 1; l <= maxAllowedLeftLen; l++) {
+            List<Expr> bucket = leftByLen[l];
+            bucket.sort((a, b) -> Integer.compare(b.baseScore, a.baseScore));
+            int cap = (l < perLenCap.length) ? perLenCap[l] : 100;
+            if (bucket.size() > cap) bucket.subList(cap, bucket.size()).clear();
+            leftCandidates.addAll(bucket);
+        }
+
+        List<int[]> plusOps = new ArrayList<>();
+        List<int[]> minusOps = new ArrayList<>();
+        for (int[] opC : addSubOps) {
+            if (opC[1] == 1) plusOps.add(opC);
+            else minusOps.add(opC);
+        }
+
+        for (BoardEqLine line : eligible) {
+            if (System.currentTimeMillis() > deadline) break;
+
+            int leftEmpty = countEmptyRun(board, line.isHoriz, line.fixed, line.start - 1, -1);
+            int rightEmpty = countEmptyRun(board, line.isHoriz, line.fixed, line.end + 1, 1);
+            int maxLeftExprLen = Math.min(leftEmpty - 1, rack.size() - 3);
+            if (maxLeftExprLen < 1) continue;
+
+            boolean leftIsSingleTerm = !containsAddSub(line.leftTokens.toArray(new String[0]));
+
+            for (Expr eLeft : leftCandidates) {
+                if (System.currentTimeMillis() > deadline) break;
+                if (eLeft.tokens.length > maxLeftExprLen) continue;
+
+                for (int[] opL : addSubOps) {
+                    boolean isPlusL = (opL[1] == 1);
+                    if (!isPlusL && !leftIsSingleTerm) continue;
+
+                    int opLType = opL[0];
+                    String opLStr = isPlusL ? "+" : "-";
+                    String opLCh = isSpecialTile(profile.sampleTile[opLType]) ? opLStr : null;
+                    long leftMask = eLeft.freqMask + profile.unitMask(opLType);
+                    if (!profile.fitsRack(leftMask)) continue;
+
+                    long deltaKey;
+                    if (isPlusL) {
+                        deltaKey = eLeft.rationalKey;
+                    } else {
+                        long newLhs = subRational(eLeft.rationalKey, line.valueKey);
+                        deltaKey = subRational(newLhs, line.valueKey);
+                    }
+                    if (deltaKey == Long.MIN_VALUE || deltaKey == ZERO_KEY) continue;
+
+                    int preLen = eLeft.tokens.length + 1;
+                    int[] preTids = new int[preLen];
+                    String[] preChs = new String[preLen];
+                    System.arraycopy(eLeft.typeIds, 0, preTids, 0, eLeft.tokens.length);
+                    System.arraycopy(eLeft.chosenVals, 0, preChs, 0, eLeft.tokens.length);
+                    preTids[preLen - 1] = opLType;
+                    preChs[preLen - 1] = opLCh;
+
+                    // Way 1 & Way 2: Lookup eRight with val(eRight) == deltaKey
+                    List<Expr> sameDelta = rackExprs.get(deltaKey);
+                    if (sameDelta != null && !sameDelta.isEmpty()) {
+                        int directTried = 0;
+                        int plusTried = 0;
+                        for (Expr eRight : sameDelta) {
+                            if (eRight.tokens[0].equals("-")) {
+                                // Direct negative-first suffix (e.g. "-16+31" placed directly at line.end + 1)
+                                if (directTried >= 10) continue;
+                                if (eRight.tokens.length > rightEmpty) continue;
+                                if (!profile.fitsRack(leftMask + eRight.freqMask)) continue;
+                                directTried++;
+                                tryPlaceGeneralTwoEnded(board, rack, profile, line,
+                                        preTids, preChs, eRight.typeIds, eRight.chosenVals, tilesInBag, outMoves);
+                            } else {
+                                // Explicit [+] [eRight] suffix
+                                if (plusTried >= 10) continue;
+                                if (1 + eRight.tokens.length > rightEmpty) continue;
+                                for (int[] opR : plusOps) {
+                                    long totalMask = leftMask + profile.unitMask(opR[0]) + eRight.freqMask;
+                                    if (!profile.fitsRack(totalMask)) continue;
+                                    plusTried++;
+                                    int sufLen = 1 + eRight.tokens.length;
+                                    int[] sufTids = new int[sufLen];
+                                    String[] sufChs = new String[sufLen];
+                                    sufTids[0] = opR[0];
+                                    sufChs[0] = isSpecialTile(profile.sampleTile[opR[0]]) ? "+" : null;
+                                    System.arraycopy(eRight.typeIds, 0, sufTids, 1, eRight.tokens.length);
+                                    System.arraycopy(eRight.chosenVals, 0, sufChs, 1, eRight.tokens.length);
+                                    tryPlaceGeneralTwoEnded(board, rack, profile, line,
+                                            preTids, preChs, sufTids, sufChs, tilesInBag, outMoves);
+                                    if (plusTried >= 10) break;
+                                }
+                            }
+                            if (directTried >= 10 && plusTried >= 10) break;
+                        }
+                    }
+
+                    // Way 3: Explicit [-] [eRight] suffix for single-term eRight with val(eRight) == -deltaKey
+                    long negDeltaKey = subRational(ZERO_KEY, deltaKey);
+                    if (negDeltaKey != Long.MIN_VALUE && !minusOps.isEmpty()) {
+                        List<Expr> negDelta = rackExprs.get(negDeltaKey);
+                        if (negDelta != null && !negDelta.isEmpty()) {
+                            int minusTried = 0;
+                            for (Expr eRight : negDelta) {
+                                if (minusTried >= 10) break;
+                                if (eRight.tokens[0].equals("-") || containsAddSub(eRight.tokens)) continue;
+                                if (1 + eRight.tokens.length > rightEmpty) continue;
+                                for (int[] opR : minusOps) {
+                                    long totalMask = leftMask + profile.unitMask(opR[0]) + eRight.freqMask;
+                                    if (!profile.fitsRack(totalMask)) continue;
+                                    minusTried++;
+                                    int sufLen = 1 + eRight.tokens.length;
+                                    int[] sufTids = new int[sufLen];
+                                    String[] sufChs = new String[sufLen];
+                                    sufTids[0] = opR[0];
+                                    sufChs[0] = isSpecialTile(profile.sampleTile[opR[0]]) ? "-" : null;
+                                    System.arraycopy(eRight.typeIds, 0, sufTids, 1, eRight.tokens.length);
+                                    System.arraycopy(eRight.chosenVals, 0, sufChs, 1, eRight.tokens.length);
+                                    tryPlaceGeneralTwoEnded(board, rack, profile, line,
+                                            preTids, preChs, sufTids, sufChs, tilesInBag, outMoves);
+                                    if (minusTried >= 10) break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private int calcTwoEndedBonusPotential(Board board, BoardEqLine line, int leftEmpty, int rightEmpty) {
+        int score = 0;
+        for (int step = 1; step <= leftEmpty; step++) {
+            int pos = line.start - step;
+            int r = line.isHoriz ? line.fixed : pos;
+            int c = line.isHoriz ? pos : line.fixed;
+            CellType ct = board.getCellType(r, c);
+            if (ct == CellType.TRIPLE_EQUATIONS) score += 500;
+            else if (ct == CellType.DOUBLE_EQUATIONS) score += 200;
+            else if (ct == CellType.TRIPLE_PIECE) score += 40;
+            else if (ct == CellType.DOUBLE_PIECE) score += 15;
+        }
+        for (int step = 1; step <= rightEmpty; step++) {
+            int pos = line.end + step;
+            int r = line.isHoriz ? line.fixed : pos;
+            int c = line.isHoriz ? pos : line.fixed;
+            CellType ct = board.getCellType(r, c);
+            if (ct == CellType.TRIPLE_EQUATIONS) score += 500;
+            else if (ct == CellType.DOUBLE_EQUATIONS) score += 200;
+            else if (ct == CellType.TRIPLE_PIECE) score += 40;
+            else if (ct == CellType.DOUBLE_PIECE) score += 15;
+        }
+        return score;
+    }
+
+    private void tryPlaceGeneralTwoEnded(Board board, List<Tile> rack, RackProfile profile, BoardEqLine line,
+                                         int[] preTids, String[] preChs,
+                                         int[] sufTids, String[] sufChs,
+                                         int tilesInBag, List<RawPlayMove> outMoves) {
+        int preLen = preTids.length;
+        int sufLen = sufTids.length;
+        int preStart = line.start - preLen;
+        int sufStart = line.end + 1;
+        int sufEnd = sufStart + sufLen - 1;
+
+        if (preStart < 0 || sufEnd >= 15) return;
+        if (preStart > 0 && !isEmptyAt(board, line.isHoriz, line.fixed, preStart - 1)) return;
+        if (sufEnd + 1 < 15 && !isEmptyAt(board, line.isHoriz, line.fixed, sufEnd + 1)) return;
+        for (int k = 0; k < preLen; k++) {
+            if (!isEmptyAt(board, line.isHoriz, line.fixed, preStart + k)) return;
+        }
+        for (int k = 0; k < sufLen; k++) {
+            if (!isEmptyAt(board, line.isHoriz, line.fixed, sufStart + k)) return;
+        }
+
+        int[] usedSlots = new int[profile.numRackTypes];
+        List<PlacementRecord> placements = new ArrayList<>(preLen + sufLen);
+        List<String> chosenVals = new ArrayList<>(preLen + sufLen);
+
+        for (int k = 0; k < preLen; k++) {
+            int pos = preStart + k;
+            int r = line.isHoriz ? line.fixed : pos, c = line.isHoriz ? pos : line.fixed;
+            int tId = preTids[k];
+            Tile t = rack.get(profile.indicesByType[tId][usedSlots[tId]++]);
+            t.setChosenValue(preChs[k]);
+            board.placeTile(r, c, t);
+            placements.add(new PlacementRecord(r, c, t));
+            chosenVals.add(preChs[k]);
+        }
+        for (int k = 0; k < sufLen; k++) {
+            int pos = sufStart + k;
+            int r = line.isHoriz ? line.fixed : pos, c = line.isHoriz ? pos : line.fixed;
+            int tId = sufTids[k];
+            Tile t = rack.get(profile.indicesByType[tId][usedSlots[tId]++]);
+            t.setChosenValue(sufChs[k]);
+            board.placeTile(r, c, t);
+            placements.add(new PlacementRecord(r, c, t));
+            chosenVals.add(sufChs[k]);
+        }
+
+        if (validatePerpLines(board, placements, line.isHoriz) && EquationValidator.isValid(board)) {
+            int rawScore = ScoreCalculator.calculateScore(placements, board);
+            double leave = evaluateRackLeaveV2(rack, placements, tilesInBag);
+            double endgameBonus = (tilesInBag == 0 && placements.size() == rack.size()) ? 25.0 : 0.0;
+            double defPenalty = calculateDefensivePenalty(board, placements);
+            double equity = rawScore + leave + endgameBonus - defPenalty;
+            String preview = readMainLineEquation(board, line.isHoriz, line.fixed, preStart);
             outMoves.add(new RawPlayMove(placements, chosenVals, rawScore, equity, preview));
         }
 
@@ -1457,7 +1880,7 @@ public class MoveGeneratorV2 {
             chosenVals.add(chs[k]);
         }
 
-        if (EquationValidator.isValid(board)) {
+        if (validatePerpLines(board, placements, isHoriz) && EquationValidator.isValid(board)) {
             int rawScore = ScoreCalculator.calculateScore(placements, board);
             double leave = evaluateRackLeaveV2(rack, placements, tilesInBag);
             double endgameBonus = (tilesInBag == 0 && placements.size() == rack.size()) ? 25.0 : 0.0;
