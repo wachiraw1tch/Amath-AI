@@ -12,7 +12,7 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Paired-Seed Benchmarking Arena for Taipan 2.0.
+ * Paired-Seed Fishtest-Style Benchmarking Arena for Taipan 2.0.
  * Runs identical bag seeds (swapping who plays first) across configurable matchups:
  *   - Match C: Taipan 2.0 (+Endgame +2PlySim) vs HeuristicBot (V1)
  *   - Match D: Taipan 2.0 (+Endgame +2PlySim) vs Taipan 2.0 (+Endgame, sim=false)
@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  */
 public class BotArena {
 
-    private static final int DEFAULT_NUM_PAIRS = 10;     // 10 pairs = 20 games per match
+    private static final int DEFAULT_NUM_PAIRS = 25;     // 25 pairs = 50 games per match
     private static final long BASE_SEED = 20261124L;
     private static final long TURN_TIME_BUDGET_MS = 200L;
     private static final int MIN_BAG_TO_SWAP = 5;
@@ -54,16 +54,18 @@ public class BotArena {
         final double aThinkMs, bThinkMs;
         final double aMaxEndgameMs;
         final int aEndgameCalls;
-        final int aSimCalls;
+        final int aMidgameTurns;
+        final int aSimTriggeredTurns;
         final int aSimRolloutsSum;
         final double aMaxSimMs;
         final boolean aborted;
 
         GameResult(int aScore, int bScore, int aBingos, int bBingos,
-                   int aSwaps, int bSwaps,
-                   int aTurns, int bTurns, double aThinkMs, double bThinkMs,
+                   int aSwaps, int bSwaps, int aTurns, int bTurns,
+                   double aThinkMs, double bThinkMs,
                    double aMaxEndgameMs, int aEndgameCalls,
-                   int aSimCalls, int aSimRolloutsSum, double aMaxSimMs, boolean aborted) {
+                   int aMidgameTurns, int aSimTriggeredTurns,
+                   int aSimRolloutsSum, double aMaxSimMs, boolean aborted) {
             this.aScore = aScore;
             this.bScore = bScore;
             this.aBingos = aBingos;
@@ -76,7 +78,8 @@ public class BotArena {
             this.bThinkMs = bThinkMs;
             this.aMaxEndgameMs = aMaxEndgameMs;
             this.aEndgameCalls = aEndgameCalls;
-            this.aSimCalls = aSimCalls;
+            this.aMidgameTurns = aMidgameTurns;
+            this.aSimTriggeredTurns = aSimTriggeredTurns;
             this.aSimRolloutsSum = aSimRolloutsSum;
             this.aMaxSimMs = aMaxSimMs;
             this.aborted = aborted;
@@ -99,6 +102,7 @@ public class BotArena {
 
     private static class SeriesStats {
         final String label;
+        final boolean sideASimEnabled;
         final int validPairs;
         final int totalGames;
         final int wins, losses, draws;
@@ -107,18 +111,23 @@ public class BotArena {
         final double avgSpread;
         final double tStat;
         final double aAvgThinkMs, bAvgThinkMs;
+        final double simTriggerRatePct;
         final double avgSimRollouts;
         final double maxSimMs;
-        final int simCalls;
+        final int midgameTurns;
+        final int simTriggeredTurns;
         final double maxEndgameMs;
         final int endgameCalls;
         final double aAvgSwaps, bAvgSwaps;
 
-        SeriesStats(String label, int validPairs, int totalGames, int wins, int losses, int draws,
+        SeriesStats(String label, boolean sideASimEnabled, int validPairs, int totalGames,
+                    int wins, int losses, int draws,
                     double winRatePct, double avgAScore, double avgBScore, double avgSpread, double tStat,
-                    double aAvgThinkMs, double bAvgThinkMs, double avgSimRollouts, double maxSimMs,
-                    int simCalls, double maxEndgameMs, int endgameCalls, double aAvgSwaps, double bAvgSwaps) {
+                    double aAvgThinkMs, double bAvgThinkMs, double simTriggerRatePct,
+                    double avgSimRollouts, double maxSimMs, int midgameTurns, int simTriggeredTurns,
+                    double maxEndgameMs, int endgameCalls, double aAvgSwaps, double bAvgSwaps) {
             this.label = label;
+            this.sideASimEnabled = sideASimEnabled;
             this.validPairs = validPairs;
             this.totalGames = totalGames;
             this.wins = wins;
@@ -131,9 +140,11 @@ public class BotArena {
             this.tStat = tStat;
             this.aAvgThinkMs = aAvgThinkMs;
             this.bAvgThinkMs = bAvgThinkMs;
+            this.simTriggerRatePct = simTriggerRatePct;
             this.avgSimRollouts = avgSimRollouts;
             this.maxSimMs = maxSimMs;
-            this.simCalls = simCalls;
+            this.midgameTurns = midgameTurns;
+            this.simTriggeredTurns = simTriggeredTurns;
             this.maxEndgameMs = maxEndgameMs;
             this.endgameCalls = endgameCalls;
             this.aAvgSwaps = aAvgSwaps;
@@ -164,12 +175,15 @@ public class BotArena {
 
         WinProbEvaluator sharedMl = WinProbEvaluator.loadDefault();
 
-        System.out.println("======================================================================================================");
-        System.out.println("  TAIPAN 2.0 BENCHMARK ARENA (Paired-Seed Evaluation - Phase 2.3B)");
-        System.out.println("======================================================================================================");
-        System.out.printf("Pairs/Match: %d (%d games/match) | Threads: %d | 1-Ply Budget: %dms | Sim Budget: %dms | ML: %s%n%n",
+        System.out.println("==============================================================================================================");
+        System.out.println("  TAIPAN 2.0 BENCHMARK ARENA (Paired-Seed Fishtest Evaluation - Tuned Phase 2.3B)");
+        System.out.println("==============================================================================================================");
+        System.out.printf("Pairs/Match: %d (%d games/match) | Threads: %d | 1-Ply Budget: %dms | Sim Budget: %dms | K<=%d | MaxN=%d | Prior=%.1f | ML: %s%n%n",
                 numPairs, numPairs * 2, threads, TURN_TIME_BUDGET_MS,
                 MonteCarloSimmer.DEFAULT_TIME_BUDGET_MS,
+                MonteCarloSimmer.DEFAULT_TOP_K,
+                MonteCarloSimmer.DEFAULT_NUM_ROLLOUTS,
+                MonteCarloSimmer.DEFAULT_PRIOR_WEIGHT,
                 (sharedMl != null) ? ("LOADED (" + sharedMl.getTreeCount() + " trees)") : "OFF");
 
         List<SeriesStats> results = new ArrayList<>();
@@ -222,7 +236,8 @@ public class BotArena {
         long aTurnsSum = 0, bTurnsSum = 0;
         double maxEndgameMs = 0.0;
         int endgameCalls = 0;
-        int simCalls = 0;
+        int midgameTurns = 0;
+        int simTriggeredTurns = 0;
         long simRolloutsSum = 0;
         double maxSimMs = 0.0;
         int aSwapsSum = 0, bSwapsSum = 0;
@@ -255,7 +270,8 @@ public class BotArena {
 
                 if (g.aMaxEndgameMs > maxEndgameMs) maxEndgameMs = g.aMaxEndgameMs;
                 endgameCalls += g.aEndgameCalls;
-                simCalls += g.aSimCalls;
+                midgameTurns += g.aMidgameTurns;
+                simTriggeredTurns += g.aSimTriggeredTurns;
                 simRolloutsSum += g.aSimRolloutsSum;
                 if (g.aMaxSimMs > maxSimMs) maxSimMs = g.aMaxSimMs;
             }
@@ -284,14 +300,15 @@ public class BotArena {
 
         double aAvgThinkMs = (aTurnsSum > 0) ? (aThinkSum / aTurnsSum) : 0.0;
         double bAvgThinkMs = (bTurnsSum > 0) ? (bThinkSum / bTurnsSum) : 0.0;
-        double avgSimRollouts = (simCalls > 0) ? (simRolloutsSum / (double) simCalls) : 0.0;
+        double simTriggerRatePct = (midgameTurns > 0) ? (100.0 * simTriggeredTurns / midgameTurns) : 0.0;
+        double avgSimRollouts = (simTriggeredTurns > 0) ? (simRolloutsSum / (double) simTriggeredTurns) : 0.0;
 
         System.out.println();
         return new SeriesStats(
-                label, validPairs, totalGames, wins, losses, draws,
+                label, sideA.enableSim, validPairs, totalGames, wins, losses, draws,
                 winRatePct, avgAScore, avgBScore, meanSpread, tStat,
-                aAvgThinkMs, bAvgThinkMs, avgSimRollouts, maxSimMs, simCalls,
-                maxEndgameMs, endgameCalls,
+                aAvgThinkMs, bAvgThinkMs, simTriggerRatePct, avgSimRollouts, maxSimMs,
+                midgameTurns, simTriggeredTurns, maxEndgameMs, endgameCalls,
                 aSwapsSum / (double) totalGames, bSwapsSum / (double) totalGames
         );
     }
@@ -333,7 +350,8 @@ public class BotArena {
 
         double aMaxEndgameMs = 0.0;
         int aEndgameCalls = 0;
-        int aSimCalls = 0;
+        int aMidgameTurns = 0;
+        int aSimTriggeredTurns = 0;
         int aSimRolloutsSum = 0;
         double aMaxSimMs = 0.0;
 
@@ -365,15 +383,19 @@ public class BotArena {
                     swapIndices = v2.getLastSwapIndices();
                 }
                 if (cur == aIdx) {
+                    if (bagBefore > 0) {
+                        aMidgameTurns++;
+                    }
                     double egMs = v2.getLastEndgameTimeMs();
                     if (egMs >= 0.0) {
                         aEndgameCalls++;
                         if (egMs > aMaxEndgameMs) aMaxEndgameMs = egMs;
                     }
-                    double simMs = v2.getLastSimTimeMs();
-                    if (simMs >= 0.0) {
-                        aSimCalls++;
-                        aSimRolloutsSum += v2.getLastSimRollouts();
+                    int rollouts = v2.getLastSimRollouts();
+                    if (rollouts > 0) {
+                        aSimTriggeredTurns++;
+                        aSimRolloutsSum += rollouts;
+                        double simMs = v2.getLastSimTimeMs();
                         if (simMs > aMaxSimMs) aMaxSimMs = simMs;
                     }
                 }
@@ -433,35 +455,41 @@ public class BotArena {
                 turns[aIdx], turns[bIdx],
                 thinkMs[aIdx], thinkMs[bIdx],
                 aMaxEndgameMs, aEndgameCalls,
-                aSimCalls, aSimRolloutsSum, aMaxSimMs, !ended
+                aMidgameTurns, aSimTriggeredTurns,
+                aSimRolloutsSum, aMaxSimMs, !ended
         );
     }
 
     private static void printSummaryTable(List<SeriesStats> seriesList) {
-        String sep = "+---------------------------------------------------+-----------+----------+----------------+------------+--------------+--------------+------------+";
-        System.out.println("======================================================== BENCHMARK SUMMARY TABLE ========================================================");
+        String sep = "+---------------------------------------------------+-----------+----------+----------------+------------+--------+-------------+--------------+--------------+--------------+";
+        System.out.println("================================================================= BENCHMARK SUMMARY TABLE =================================================================");
         System.out.println(sep);
-        System.out.printf("| %-49s | %-9s | %-8s | %-14s | %-10s | %-12s | %-12s | %-10s |%n",
-                "Matchup (Side A vs Side B)", "W / L / D", "Win Rate", "Avg Score", "Avg Spread", "Avg Think", "Avg Rollouts", "Max Sim");
+        System.out.printf("| %-49s | %-9s | %-8s | %-14s | %-10s | %-6s | %-11s | %-12s | %-12s | %-12s |%n",
+                "Matchup (Side A vs Side B)", "W / L / D", "Win Rate", "Avg Score", "Avg Spread", "t-stat", "Sim Trigger", "Avg Rollouts", "Avg Think", "Swaps/G");
         System.out.println(sep);
         for (SeriesStats s : seriesList) {
             String wld = String.format("%d/%d/%d", s.wins, s.losses, s.draws);
             String wr = String.format("%.2f%%", s.winRatePct);
             String score = String.format("%.1f vs %.1f", s.avgAScore, s.avgBScore);
             String spread = String.format("%+.2f", s.avgSpread);
+            String tStr = String.format("%+.2f", s.tStat);
+            String trig = s.sideASimEnabled ? String.format("%.1f%%", s.simTriggerRatePct) : "N/A";
+            String rollouts = (s.simTriggeredTurns > 0) ? String.format("%.2f", s.avgSimRollouts) : "N/A";
             String think = String.format("%.1f ms/t", s.aAvgThinkMs);
-            String rollouts = (s.simCalls > 0) ? String.format("%.2f", s.avgSimRollouts) : "N/A";
-            String maxSim = (s.simCalls > 0) ? String.format("%.1f ms", s.maxSimMs) : "N/A";
-            System.out.printf("| %-49s | %-9s | %8s | %14s | %10s | %12s | %12s | %10s |%n",
-                    s.label, wld, wr, score, spread, think, rollouts, maxSim);
+            String swp = String.format("%.2f vs %.2f", s.aAvgSwaps, s.bAvgSwaps);
+            System.out.printf("| %-49s | %-9s | %8s | %14s | %10s | %6s | %11s | %12s | %12s | %12s |%n",
+                    s.label, wld, wr, score, spread, tStr, trig, rollouts, think, swp);
         }
         System.out.println(sep);
         for (SeriesStats s : seriesList) {
+            String simStr = s.sideASimEnabled
+                    ? String.format("Sim Triggered = %d/%d midgame turns | Max Sim = %.1f ms", s.simTriggeredTurns, s.midgameTurns, s.maxSimMs)
+                    : "Sim OFF";
             String egStr = (s.endgameCalls > 0)
                     ? String.format("Max Endgame = %.1f ms (%d calls)", s.maxEndgameMs, s.endgameCalls)
                     : "Endgame OFF";
-            System.out.printf("  %s -> Paired t-stat = %+.2f | Side B Avg Think = %.1f ms/t | Swaps/G: %.2f vs %.2f | %s%n",
-                    s.label, s.tStat, s.bAvgThinkMs, s.aAvgSwaps, s.bAvgSwaps, egStr);
+            System.out.printf("  %s -> Side B Avg Think = %.1f ms/t | %s | %s%n",
+                    s.label, s.bAvgThinkMs, simStr, egStr);
         }
     }
 

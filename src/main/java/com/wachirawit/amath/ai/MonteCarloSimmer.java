@@ -9,28 +9,32 @@ import java.util.*;
 /**
  * 2-Ply Monte Carlo Simmer for Taipan 2.0 (opening/midgame when tilesInBag > 0).
  *
- * Uses Common Random Numbers (CRN) across Top-K candidates:
- * - Samples opponent racks (and disjoint replacement draws) from the exact unseen tile pool
- *   using a deterministic per-turn seed derived from board/rack/score state.
- * - For each candidate in Top-K, applies it onto a clean deep-copied board, computes the
- *   opponent's best fast 1-ply counter-move via MoveGeneratorV2, and evaluates the resulting
- *   2-ply Win Probability via WinProbEvaluator + FeatureExtractor.
- * - Enforces a strict time budget (default 300 ms), checking after complete rollouts so every
- *   candidate is averaged over the exact same number of rollouts.
- * - Never mutates the caller's live Board, live Rack, or MoveCandidate objects.
+ * Tuned Phase 2.3B design:
+ * 1. Selective Simming: immediately returns #1 (0 rollouts, ~0 ms) if top1 - top2 >= 4.0% WinProb
+ *    or only 1 legal candidate passes the funnel.
+ * 2. Tight Candidate Funnel: keeps at most K = 4 legal candidates within 3.5% WinProb of #1
+ *    (including top guard-passing EXCHANGE if within 3.5%), enabling up to N = 20 CRN rollouts.
+ * 3. Prior-Anchored Bayesian Shrinkage: finalScore = (R * avg2PlyWP + 4.0 * onePlyWP) / (R + 4.0)
+ *    so 2-ply only overrides 1-ply when CRN rollouts show a consistent tactical signal.
+ * 4. Stronger Opponent Counter-Play: adaptive 13-15 ms per opponent reply to punish exposed 3E/2E lanes.
+ *
+ * Never mutates the caller's live Board, live Rack, or MoveCandidate objects.
  */
 public class MonteCarloSimmer {
 
-    public static final int DEFAULT_TOP_K = 6;
-    public static final int DEFAULT_NUM_ROLLOUTS = 12;
+    public static final int DEFAULT_TOP_K = 4;
+    public static final int DEFAULT_NUM_ROLLOUTS = 20;
     public static final long DEFAULT_TIME_BUDGET_MS = 300L;
-    public static final double EXCHANGE_INCLUDE_WIN_PROB_GAP = 0.05;
+    public static final double DOMINANCE_SKIP_GAP = 0.04;
+    public static final double CANDIDATE_FUNNEL_GAP = 0.035;
+    public static final double EXCHANGE_INCLUDE_WIN_PROB_GAP = CANDIDATE_FUNNEL_GAP;
+    public static final double DEFAULT_PRIOR_WEIGHT = 4.0;
 
     private static final int AVG_OPP_TURN_PTS = 32;
     private static final double SELF_VIEW_WEIGHT = 0.65;
     private static final double OPP_VIEW_WEIGHT = 0.35;
     private static final int[] ZERO_EXPOSED = {0, 0};
-    private static final long DEFAULT_OPP_GEN_BUDGET_MS = 10L;
+    private static final long DEFAULT_OPP_GEN_BUDGET_MS = 15L;
     private static final long HARD_CEILING_EXTRA_MS = 60L;
 
     private static final List<Tile> STANDARD_TILE_POOL = buildStandardTilePool();
@@ -79,24 +83,35 @@ public class MonteCarloSimmer {
     private final int maxRollouts;
     private final long defaultTimeBudgetMs;
     private final long oppGenBudgetMs;
+    private final double priorWeight;
 
     public MonteCarloSimmer(MoveGeneratorV2 generator, WinProbEvaluator winProbEvaluator) {
-        this(generator, winProbEvaluator, DEFAULT_TOP_K, DEFAULT_NUM_ROLLOUTS, DEFAULT_TIME_BUDGET_MS, DEFAULT_OPP_GEN_BUDGET_MS);
+        this(generator, winProbEvaluator, DEFAULT_TOP_K, DEFAULT_NUM_ROLLOUTS,
+                DEFAULT_TIME_BUDGET_MS, DEFAULT_OPP_GEN_BUDGET_MS, DEFAULT_PRIOR_WEIGHT);
     }
 
     public MonteCarloSimmer(MoveGeneratorV2 generator, WinProbEvaluator winProbEvaluator,
                             int topK, int maxRollouts, long defaultTimeBudgetMs) {
-        this(generator, winProbEvaluator, topK, maxRollouts, defaultTimeBudgetMs, DEFAULT_OPP_GEN_BUDGET_MS);
+        this(generator, winProbEvaluator, topK, maxRollouts,
+                defaultTimeBudgetMs, DEFAULT_OPP_GEN_BUDGET_MS, DEFAULT_PRIOR_WEIGHT);
     }
 
     public MonteCarloSimmer(MoveGeneratorV2 generator, WinProbEvaluator winProbEvaluator,
                             int topK, int maxRollouts, long defaultTimeBudgetMs, long oppGenBudgetMs) {
+        this(generator, winProbEvaluator, topK, maxRollouts,
+                defaultTimeBudgetMs, oppGenBudgetMs, DEFAULT_PRIOR_WEIGHT);
+    }
+
+    public MonteCarloSimmer(MoveGeneratorV2 generator, WinProbEvaluator winProbEvaluator,
+                            int topK, int maxRollouts, long defaultTimeBudgetMs,
+                            long oppGenBudgetMs, double priorWeight) {
         this.generator = (generator != null) ? generator : new MoveGeneratorV2();
         this.winProbEvaluator = winProbEvaluator;
         this.topK = Math.max(1, topK);
         this.maxRollouts = Math.max(1, maxRollouts);
         this.defaultTimeBudgetMs = Math.max(30L, defaultTimeBudgetMs);
         this.oppGenBudgetMs = Math.max(10L, oppGenBudgetMs);
+        this.priorWeight = Math.max(0.0, priorWeight);
     }
 
     public Result simulate(List<MoveCandidate> rankedCandidates,
@@ -112,8 +127,9 @@ public class MonteCarloSimmer {
     }
 
     /**
-     * Runs 2-ply CRN Monte Carlo rollouts on Top-K legal candidates when tilesInBag > 0.
-     * Never mutates liveBoard, liveMyRack, or rankedCandidates.
+     * Runs selective 2-ply CRN Monte Carlo rollouts on Top-K (<= 4) close candidates when tilesInBag > 0.
+     * Immediately skips simming (0 rollouts, ~0 ms) when #1 leads #2 by >= 4.0% WinProb or only 1
+     * candidate passes the 3.5% funnel. Never mutates liveBoard, liveMyRack, or rankedCandidates.
      */
     public Result simulate(List<MoveCandidate> rankedCandidates,
                            Board liveBoard,
@@ -127,29 +143,35 @@ public class MonteCarloSimmer {
         long startNs = System.nanoTime();
         long budgetMs = Math.max(30L, timeBudgetMs);
 
-        List<MoveCandidate> shortlist = buildShortlist(rankedCandidates, tilesInBag, topK);
-        if (shortlist.isEmpty()) {
+        List<MoveCandidate> legal = filterLegalCandidates(rankedCandidates, tilesInBag);
+        if (legal.isEmpty()) {
             double elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0;
             return new Result(null, 0.0, 0.0, 0, 0, elapsedMs, true, Collections.emptyList());
         }
 
-        if (shortlist.size() == 1 || liveBoard == null || liveMyRack == null || tilesInBag <= 0) {
-            MoveCandidate only = shortlist.get(0);
-            double wp = safeOnePlyWinProb(only, myScore, oppScore);
-            double elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0;
-            List<CandidateStat> st = Collections.singletonList(new CandidateStat(only, wp, wp, 0));
-            return new Result(only, wp, wp, shortlist.size(), 0, elapsedMs, true, st);
+        // Refinement 1: Selective Simming fast-path before any board/pool cloning
+        MoveCandidate top1 = legal.get(0);
+        double top1Wp = safeOnePlyWinProb(top1, myScore, oppScore);
+        if (legal.size() == 1 || liveBoard == null || liveMyRack == null || tilesInBag <= 0) {
+            return fastSkipResult(top1, top1Wp, startNs);
+        }
+
+        MoveCandidate top2 = legal.get(1);
+        if (top1.winProb >= 0.0 && top2.winProb >= 0.0 && (top1.winProb - top2.winProb) >= DOMINANCE_SKIP_GAP) {
+            return fastSkipResult(top1, top1Wp, startNs);
+        }
+
+        // Refinement 2: Tighter Candidate Funnel (K <= 4 within 3.5% WinProb of #1)
+        List<MoveCandidate> shortlist = buildShortlist(legal, tilesInBag, topK);
+        if (shortlist.size() <= 1) {
+            return fastSkipResult(top1, top1Wp, startNs);
         }
 
         // Deep-copy board and compute exact unseen pool (live objects are never touched afterwards)
         Board workBoard = deepCloneBoard(liveBoard);
         List<Tile> unseenPool = buildUnseenPool(workBoard, liveMyRack);
         if (unseenPool.isEmpty()) {
-            MoveCandidate fallback = shortlist.get(0);
-            double wp = safeOnePlyWinProb(fallback, myScore, oppScore);
-            double elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0;
-            List<CandidateStat> st = Collections.singletonList(new CandidateStat(fallback, wp, wp, 0));
-            return new Result(fallback, wp, wp, shortlist.size(), 0, elapsedMs, true, st);
+            return fastSkipResult(top1, top1Wp, startNs);
         }
 
         int k = shortlist.size();
@@ -160,6 +182,12 @@ public class MonteCarloSimmer {
             onePlyWps[i] = safeOnePlyWinProb(c, myScore, oppScore);
             usedBlanksArr[i] = FeatureExtractor.countUsedBlanks(c.placements);
         }
+
+        // Refinement 4: Adaptive opponent reply budget (15 ms for K <= 3, 13 ms for K >= 4;
+        // custom larger budgets from deterministic tests are preserved unmodified)
+        long effectiveOppBudgetMs = (oppGenBudgetMs <= DEFAULT_OPP_GEN_BUDGET_MS)
+                ? ((k <= 3) ? DEFAULT_OPP_GEN_BUDGET_MS : Math.min(DEFAULT_OPP_GEN_BUDGET_MS, 13L))
+                : oppGenBudgetMs;
 
         long softDeadlineNs = startNs + budgetMs * 1_000_000L;
         long hardDeadlineNs = startNs + (budgetMs + HARD_CEILING_EXTRA_MS) * 1_000_000L;
@@ -220,7 +248,7 @@ public class MonteCarloSimmer {
                 if (cand.actionType == MoveCandidate.ACTION_PLAY && !cand.placements.isEmpty()) {
                     applyCandidatePlay(workBoard, cand);
                     try {
-                        MoveCandidate oppReply = findFastOpponentReply(workBoard, sampledOppRack, bagAfterUs);
+                        MoveCandidate oppReply = findFastOpponentReply(workBoard, sampledOppRack, bagAfterUs, effectiveOppBudgetMs);
                         rolloutScratch[i] = evaluateTwoPlyWinProb(
                                 cand, usedBlanksArr[i], oppReply, sampledOppRack,
                                 workBoard, poolArr, oppRackSize, poolSize,
@@ -232,7 +260,7 @@ public class MonteCarloSimmer {
                 } else {
                     // EXCHANGE or PASS leaves workBoard unchanged -> reuse opponent's reply in this rollout
                     if (!hasCachedStaticOppReply) {
-                        cachedStaticOppReply = findFastOpponentReply(workBoard, sampledOppRack, bagAfterUs);
+                        cachedStaticOppReply = findFastOpponentReply(workBoard, sampledOppRack, bagAfterUs, effectiveOppBudgetMs);
                         hasCachedStaticOppReply = true;
                     }
                     rolloutScratch[i] = evaluateTwoPlyWinProb(
@@ -270,59 +298,71 @@ public class MonteCarloSimmer {
             return new Result(fallback, onePlyWps[0], onePlyWps[0], k, 0, elapsedMs, true, stats);
         }
 
-        // Preserve MoveEvaluatorV2's non-blank PLAY sanity guard so extreme-scoreDiff
-        // LightGBM boundary noise cannot promote an inferior EXCHANGE over a strong PLAY
+        // Refinement 3: Prior-Anchored Bayesian Shrinkage
+        // finalScore = (rollouts * avg2PlyWP + PRIOR_WEIGHT * onePlyWP) / (rollouts + PRIOR_WEIGHT)
+        double[] finalScores = new double[k];
         MoveCandidate bestNonBlankPlay = null;
-        double bestNonBlankPlay2Ply = -1.0;
-        double[] avgWps = new double[k];
+        double bestNonBlankPlayScore = -1.0;
+
         for (int i = 0; i < k; i++) {
-            avgWps[i] = wpSum[i] / completedRollouts;
+            double avg2PlyWp = wpSum[i] / completedRollouts;
+            finalScores[i] = (completedRollouts * avg2PlyWp + priorWeight * onePlyWps[i])
+                    / (completedRollouts + priorWeight);
+
             MoveCandidate c = shortlist.get(i);
             if (c.actionType == MoveCandidate.ACTION_PLAY && usedBlanksArr[i] == 0) {
                 if (bestNonBlankPlay == null
                         || c.heuristicEquity > bestNonBlankPlay.heuristicEquity
                         || (c.heuristicEquity == bestNonBlankPlay.heuristicEquity && c.rawScore > bestNonBlankPlay.rawScore)) {
                     bestNonBlankPlay = c;
-                    bestNonBlankPlay2Ply = avgWps[i];
+                    bestNonBlankPlayScore = finalScores[i];
                 }
             }
         }
-        if (bestNonBlankPlay != null && bestNonBlankPlay.rawScore >= 20 && bestNonBlankPlay2Ply >= 0.0) {
+
+        // Belt-and-suspenders guard matching MoveEvaluatorV2 so inferior EXCHANGE never outranks strong PLAY
+        if (bestNonBlankPlay != null && bestNonBlankPlay.rawScore >= 20 && bestNonBlankPlayScore >= 0.0) {
             for (int i = 0; i < k; i++) {
                 MoveCandidate c = shortlist.get(i);
                 if (c.actionType == MoveCandidate.ACTION_EXCHANGE
                         && (bestNonBlankPlay.heuristicEquity - c.heuristicEquity) >= 8.0
-                        && avgWps[i] >= bestNonBlankPlay2Ply) {
-                    avgWps[i] = Math.max(0.0, bestNonBlankPlay2Ply - 0.015);
+                        && finalScores[i] >= bestNonBlankPlayScore) {
+                    finalScores[i] = Math.max(0.0, bestNonBlankPlayScore - 0.015);
                 }
             }
         }
 
         List<CandidateStat> stats = new ArrayList<>(k);
         int bestIdx = 0;
-        double bestAvgWp = -1.0;
+        double bestScore = -1.0;
 
         for (int i = 0; i < k; i++) {
-            double avgWp = avgWps[i];
-            stats.add(new CandidateStat(shortlist.get(i), onePlyWps[i], avgWp, completedRollouts));
+            double score = finalScores[i];
+            stats.add(new CandidateStat(shortlist.get(i), onePlyWps[i], score, completedRollouts));
 
-            if (i == 0 || isBetterCandidate(shortlist.get(i), avgWp, onePlyWps[i],
-                    shortlist.get(bestIdx), bestAvgWp, onePlyWps[bestIdx])) {
+            if (i == 0 || isBetterCandidate(shortlist.get(i), score, onePlyWps[i],
+                    shortlist.get(bestIdx), bestScore, onePlyWps[bestIdx])) {
                 bestIdx = i;
-                bestAvgWp = avgWp;
+                bestScore = score;
             }
         }
 
         return new Result(
                 shortlist.get(bestIdx),
                 onePlyWps[bestIdx],
-                bestAvgWp,
+                bestScore,
                 k,
                 completedRollouts,
                 elapsedMs,
                 false,
                 stats
         );
+    }
+
+    private static Result fastSkipResult(MoveCandidate top1, double top1Wp, long startNs) {
+        double elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0;
+        List<CandidateStat> st = Collections.singletonList(new CandidateStat(top1, top1Wp, top1Wp, 0));
+        return new Result(top1, top1Wp, top1Wp, 1, 0, elapsedMs, true, st);
     }
 
     private static boolean isBetterCandidate(MoveCandidate a, double a2Ply, double a1Ply,
@@ -340,52 +380,92 @@ public class MonteCarloSimmer {
     }
 
     /**
-     * Selects Top-K legal candidates by 1-ply WinProb, ensuring the top EXCHANGE candidate
-     * is included whenever it is within 5% WinProb of #1.
+     * Filters rankedCandidates to legal moves, excluding EXCHANGE candidates that fail
+     * MoveEvaluatorV2's non-blank PLAY sanity guard so they neither distort top1-top2 gap
+     * nor waste funnel slots.
      */
-    private static List<MoveCandidate> buildShortlist(List<MoveCandidate> ranked, int tilesInBag, int k) {
+    private static List<MoveCandidate> filterLegalCandidates(List<MoveCandidate> ranked, int tilesInBag) {
         if (ranked == null || ranked.isEmpty()) {
             return Collections.emptyList();
+        }
+
+        MoveCandidate bestNonBlankPlay = null;
+        for (MoveCandidate c : ranked) {
+            if (c == null || c.actionType != MoveCandidate.ACTION_PLAY || c.placements.isEmpty()) {
+                continue;
+            }
+            if (FeatureExtractor.countUsedBlanks(c.placements) == 0) {
+                if (bestNonBlankPlay == null
+                        || c.heuristicEquity > bestNonBlankPlay.heuristicEquity
+                        || (c.heuristicEquity == bestNonBlankPlay.heuristicEquity && c.rawScore > bestNonBlankPlay.rawScore)) {
+                    bestNonBlankPlay = c;
+                }
+            }
         }
 
         List<MoveCandidate> legal = new ArrayList<>(ranked.size());
         for (MoveCandidate c : ranked) {
             if (c == null) continue;
-            if (c.actionType == MoveCandidate.ACTION_EXCHANGE
-                    && (tilesInBag < 5 || c.swappedIndices.isEmpty())) {
-                continue;
+            if (c.actionType == MoveCandidate.ACTION_EXCHANGE) {
+                if (tilesInBag < 5 || c.swappedIndices.isEmpty()) {
+                    continue;
+                }
+                if (bestNonBlankPlay != null
+                        && bestNonBlankPlay.rawScore >= 20
+                        && (bestNonBlankPlay.heuristicEquity - c.heuristicEquity) >= 8.0) {
+                    continue;
+                }
             }
             legal.add(c);
         }
+        return legal;
+    }
+
+    /**
+     * Tight funnel: keeps at most K (default 4) legal candidates within 3.5% WinProb of #1,
+     * ensuring the top guard-passing EXCHANGE candidate is included if within 3.5% of #1.
+     */
+    private static List<MoveCandidate> buildShortlist(List<MoveCandidate> legal, int tilesInBag, int k) {
         if (legal.isEmpty()) {
             return Collections.emptyList();
         }
 
-        int limit = Math.min(k, legal.size());
-        List<MoveCandidate> shortlist = new ArrayList<>(limit);
-        boolean hasExchange = false;
-        for (int i = 0; i < limit; i++) {
+        MoveCandidate top1 = legal.get(0);
+        boolean hasWp = (top1.winProb >= 0.0);
+
+        List<MoveCandidate> shortlist = new ArrayList<>(Math.min(k, legal.size()));
+        shortlist.add(top1);
+        boolean hasExchange = (top1.actionType == MoveCandidate.ACTION_EXCHANGE);
+
+        for (int i = 1; i < legal.size() && shortlist.size() < k; i++) {
             MoveCandidate c = legal.get(i);
+            if (hasWp && (c.winProb < 0.0 || (top1.winProb - c.winProb) > CANDIDATE_FUNNEL_GAP)) {
+                continue;
+            }
             shortlist.add(c);
             if (c.actionType == MoveCandidate.ACTION_EXCHANGE) {
                 hasExchange = true;
             }
         }
 
-        // Ensure top EXCHANGE candidate is included if within 5% WinProb of #1
-        if (!hasExchange && tilesInBag >= 5 && legal.size() > limit) {
-            MoveCandidate top1 = shortlist.get(0);
+        // Ensure top guard-passing EXCHANGE within 3.5% of #1 is included
+        if (!hasExchange && tilesInBag >= 5) {
             MoveCandidate bestExchange = null;
-            for (int i = limit; i < legal.size(); i++) {
+            for (int i = 1; i < legal.size(); i++) {
                 MoveCandidate c = legal.get(i);
                 if (c.actionType == MoveCandidate.ACTION_EXCHANGE) {
-                    bestExchange = c;
+                    if (!hasWp || (c.winProb >= 0.0 && (top1.winProb - c.winProb) <= EXCHANGE_INCLUDE_WIN_PROB_GAP)) {
+                        bestExchange = c;
+                    }
                     break;
                 }
             }
-            if (bestExchange != null && top1.winProb >= 0.0 && bestExchange.winProb >= 0.0
-                    && (top1.winProb - bestExchange.winProb) <= EXCHANGE_INCLUDE_WIN_PROB_GAP) {
-                shortlist.set(limit - 1, bestExchange);
+            if (bestExchange != null) {
+                if (shortlist.size() < k) {
+                    shortlist.add(bestExchange);
+                } else if (k >= 2) {
+                    shortlist.set(k - 1, bestExchange);
+                }
             }
         }
 
@@ -396,11 +476,12 @@ public class MonteCarloSimmer {
      * Finds the opponent's best fast 1-ply counter-move on workBoard using MoveGeneratorV2:
      * highest heuristicEquity PLAY move (tie-break by rawScore), or PASS if none exists.
      */
-    private MoveCandidate findFastOpponentReply(Board workBoard, List<Tile> oppRack, int bagAfterUs) {
+    private MoveCandidate findFastOpponentReply(Board workBoard, List<Tile> oppRack,
+                                                int bagAfterUs, long replyBudgetMs) {
         if (oppRack == null || oppRack.isEmpty()) {
             return MoveCandidate.pass(Collections.emptyList(), 0.0);
         }
-        List<MoveCandidate> oppCands = generator.generateCandidates(workBoard, oppRack, bagAfterUs, oppGenBudgetMs);
+        List<MoveCandidate> oppCands = generator.generateCandidates(workBoard, oppRack, bagAfterUs, replyBudgetMs);
         MoveCandidate bestPlay = null;
         for (MoveCandidate c : oppCands) {
             if (c.actionType != MoveCandidate.ACTION_PLAY || c.placements.isEmpty()) {
@@ -467,8 +548,7 @@ public class MonteCarloSimmer {
         }
 
         // 1. Opponent's perspective right after opponent's reply (exact model timing for opp turn).
-        //    When opponent has no PLAY and bag >= 5, real players EXCHANGE rather than PASS;
-        //    mapping out-of-distribution (PASS, bag>=5) to EXCHANGE keeps LightGBM well-calibrated.
+        //    When opponent has no PLAY and bag >= 5, map out-of-distribution (PASS, bag>=5) to EXCHANGE.
         int oppUsedBlanks = FeatureExtractor.countUsedBlanks(oppReply.placements);
         List<Tile> oppLeave = (oppReply.actionType == MoveCandidate.ACTION_PLAY) ? oppReply.leaveRack : sampledOppRack;
         int oppEvalAction = (oppReply.actionType == MoveCandidate.ACTION_PASS && bagAfterUs >= 5)

@@ -9,11 +9,12 @@ import com.wachirawit.amath.ui.GameController.PlacementRecord;
 import java.util.*;
 
 /**
- * Unit tests for Taipan 2.0's 2-Ply MonteCarloSimmer (tilesInBag > 0):
- * 1. Immutability of live Board and Rack + latency <= 400 ms + valid candidate selection.
- * 2. Deterministic CRN reproducibility on the exact same board/rack/state.
- * 3. Top EXCHANGE candidate inclusion when within 5% WinProb of #1.
- * 4. BotV2 integration (enableSimming=true, getLastSimTimeMs(), [Taipan 2.0] 2-Ply Sim log).
+ * Unit tests for Taipan 2.0's tuned 2-Ply MonteCarloSimmer (tilesInBag > 0):
+ * 1. Immutability of live Board and Rack + latency <= 400 ms + K <= 4 funnel & valid selection.
+ * 2. Selective Simming fast-path when top1 - top2 >= 4.0% (0 rollouts, ~0 ms) or funnel leaves 1 candidate.
+ * 3. Deterministic CRN reproducibility on the exact same board/rack/state.
+ * 4. Top guard-passing EXCHANGE candidate inclusion within 3.5% WinProb of #1 (K <= 4).
+ * 5. BotV2 integration (enableSimming=true, getLastSimTimeMs(), [Taipan 2.0] 2-Ply Sim log).
  */
 public class MonteCarloSimmerTest {
 
@@ -27,8 +28,9 @@ public class MonteCarloSimmerTest {
         MonteCarloSimmer simmer = new MonteCarloSimmer(generator, ml);
 
         testImmutabilityLatencyAndValidSelection(generator, evaluator, simmer);
+        testSelectiveSimmingFastPath(generator, simmer);
         testDeterministicCrnOutput(generator, evaluator, ml);
-        testExchangeInclusionWithinFivePercent(generator, ml);
+        testExchangeInclusionWithinFunnel(generator, ml);
         testBotV2SimmingIntegration(generator, evaluator);
 
         System.out.println("\nALL MONTE CARLO SIMMER TESTS PASSED!");
@@ -36,7 +38,7 @@ public class MonteCarloSimmerTest {
 
     /**
      * Test 1: Live Board and Rack remain completely untouched, latency <= 400 ms,
-     * and the selected candidate is legal and valid.
+     * K <= 4 funnel is respected, and the selected candidate is legal and valid.
      */
     private static void testImmutabilityLatencyAndValidSelection(MoveGeneratorV2 generator,
                                                                  MoveEvaluatorV2 evaluator,
@@ -74,7 +76,7 @@ public class MonteCarloSimmerTest {
                 String.format("Test 1 exceeded %.0fms limit: wall=%.2fms, res=%.2fms", MAX_ALLOWED_MS, wallMs, res.elapsedMs));
         assertTrue(res.bestMove != null, "Test 1 must return a non-null candidate");
         assertTrue(res.candidatesEvaluated >= 2 && res.candidatesEvaluated <= MonteCarloSimmer.DEFAULT_TOP_K,
-                "Test 1 evaluated candidate count out of range: " + res.candidatesEvaluated);
+                "Test 1 evaluated candidate count out of [2..4]: " + res.candidatesEvaluated);
         assertTrue(res.rolloutsCompleted >= 1, "Test 1 must complete at least 1 full rollout");
         assertTrue(res.bestTwoPlyWinProb >= 0.0 && res.bestTwoPlyWinProb <= 1.0,
                 "Test 1 2-ply WinProb out of [0,1]: " + res.bestTwoPlyWinProb);
@@ -82,34 +84,94 @@ public class MonteCarloSimmerTest {
         if (res.bestMove.actionType == MoveCandidate.ACTION_PLAY) {
             verifyValidPlayCandidate(board, rack, res.bestMove, "Test 1");
         }
-        System.out.println("PASS Test 1: Board & Rack untouched, valid move selected within latency budget.");
+        System.out.println("PASS Test 1: Board & Rack untouched, K<=4 respected, valid move within latency budget.");
     }
 
     /**
-     * Test 2: Deterministic CRN reproducibility — running two identical fixed-rollout simulations
-     * on the exact same position produces bit-for-bit identical 2-ply WinProbs and move choice.
+     * Test 2: Selective Simming fast-path skips simming (0 rollouts, ~0 ms) when
+     * top1 - top2 >= 4.0% WinProb OR when no second candidate passes the 3.5% funnel.
      */
-    private static void testDeterministicCrnOutput(MoveGeneratorV2 generator,
-                                                   MoveEvaluatorV2 evaluator,
-                                                   WinProbEvaluator ml) {
-        System.out.println("\n--- Test 2: Deterministic CRN Reproducibility ---");
+    private static void testSelectiveSimmingFastPath(MoveGeneratorV2 generator, MonteCarloSimmer simmer) {
+        System.out.println("\n--- Test 2: Selective Simming Fast-Path (Gap >= 4.0% and > 3.5% Funnel) ---");
         Board board = buildMidgameBoard();
         List<Tile> rack = new ArrayList<>(Arrays.asList(
                 num("2", 1), op("+", 2), num("5", 2), eq(),
                 num("7", 2), num("1", 1), op("-", 2), num("9", 2)
         ));
 
-        List<MoveCandidate> generated = generator.generateCandidates(board, rack, 42, 200L);
-        List<MoveCandidate> ranked = evaluator.evaluateAndRank(generated, board, false, 10, 42, 210, 190);
+        BoardSnapshot boardSnap = new BoardSnapshot(board);
+        RackSnapshot rackSnap = new RackSnapshot(rack);
 
-        // Use a dedicated simmer with fixed 4 rollouts and ample per-node budget so MoveGeneratorV2
-        // completes deterministically without wall-clock cutoff jitter between cold/warm runs
+        List<MoveCandidate> generated = generator.generateCandidates(board, rack, 40, 200L);
+        List<MoveCandidate> plays = new ArrayList<>();
+        for (MoveCandidate c : generated) {
+            if (c.actionType == MoveCandidate.ACTION_PLAY && plays.size() < 4) {
+                plays.add(c);
+            }
+        }
+        assertTrue(plays.size() >= 3, "Test 2 setup requires at least 3 PLAY moves");
+
+        // Case A: Gap = 5.0% (>= 4.0% dominance threshold) -> instant 0-rollout skip
+        plays.get(0).winProb = 0.72;
+        plays.get(1).winProb = 0.67;
+        plays.get(2).winProb = 0.64;
+        if (plays.size() > 3) plays.get(3).winProb = 0.60;
+
+        long t0 = System.nanoTime();
+        MonteCarloSimmer.Result resA = simmer.simulate(plays, board, rack, 40, true, 9, 200, 175);
+        double wallMsA = (System.nanoTime() - t0) / 1_000_000.0;
+
+        assertTrue(resA.bestMove == plays.get(0), "Selective skip must return #1 candidate");
+        assertTrue(resA.rolloutsCompleted == 0, "Gap >= 4% must execute 0 rollouts, got " + resA.rolloutsCompleted);
+        assertTrue(resA.fellBackToOnePly, "Selective skip must set fellBackToOnePly=true");
+        assertTrue(resA.candidatesEvaluated == 1, "Selective skip should evaluate only #1");
+        assertTrue(wallMsA < 15.0, "Selective skip should be near-instant (<15ms), got " + wallMsA);
+
+        // Case B: Gap = 3.8% (between 3.5% funnel and 4.0% threshold) -> only #1 passes funnel -> 0 rollouts
+        plays.get(0).winProb = 0.720;
+        plays.get(1).winProb = 0.682;
+        plays.get(2).winProb = 0.670;
+        if (plays.size() > 3) plays.get(3).winProb = 0.650;
+
+        long t1 = System.nanoTime();
+        MonteCarloSimmer.Result resB = simmer.simulate(plays, board, rack, 40, true, 9, 200, 175);
+        double wallMsB = (System.nanoTime() - t1) / 1_000_000.0;
+
+        assertTrue(resB.bestMove == plays.get(0), "Single-survivor funnel must return #1 candidate");
+        assertTrue(resB.rolloutsCompleted == 0, "Single-survivor funnel must execute 0 rollouts");
+        assertTrue(wallMsB < 15.0, "Single-survivor funnel skip should be near-instant, got " + wallMsB);
+
+        boardSnap.assertUnchanged(board, "Test 2");
+        rackSnap.assertUnchanged(rack, "Test 2");
+        System.out.printf("PASS Test 2: Selective skip triggered cleanly (gap=5.0%% -> %.3fms, gap=3.8%% -> %.3fms, 0 rollouts).%n",
+                wallMsA, wallMsB);
+    }
+
+    /**
+     * Test 3: Deterministic CRN reproducibility — running two identical fixed-rollout simulations
+     * on the exact same position produces bit-for-bit identical 2-ply WinProbs and move choice.
+     */
+    private static void testDeterministicCrnOutput(MoveGeneratorV2 generator,
+                                                   MoveEvaluatorV2 evaluator,
+                                                   WinProbEvaluator ml) {
+        System.out.println("\n--- Test 3: Deterministic CRN Reproducibility ---");
+        List<Tile> rack = new ArrayList<>(Arrays.asList(
+                num("2", 1), op("+", 2), num("5", 2), eq(),
+                num("7", 2), num("1", 1), op("-", 2), num("9", 2)
+        ));
+
         Board simpleBoard = new Board();
         placeHorizontal(simpleBoard, 7, 5, new Tile[]{
                 num("12", 3), op("-", 2), num("4", 2), eq(), num("8", 2)
         });
         List<MoveCandidate> genSimple = generator.generateCandidates(simpleBoard, rack, 42, 300L);
         List<MoveCandidate> rankedSimple = evaluator.evaluateAndRank(genSimple, simpleBoard, false, 4, 42, 210, 190);
+        // Ensure top 4 are within funnel so both deterministic runs simulate the exact same 4 candidates
+        double baseWp = Math.max(0.55, rankedSimple.get(0).winProb);
+        for (int i = 0; i < Math.min(4, rankedSimple.size()); i++) {
+            rankedSimple.get(i).winProb = baseWp - i * 0.005;
+        }
+
         MonteCarloSimmer detSimmer = new MonteCarloSimmer(generator, ml, 4, 4, 15000L, 250L);
 
         MonteCarloSimmer.Result r1 = detSimmer.simulate(rankedSimple, simpleBoard, rack, 42, false, 4, 210, 190);
@@ -129,15 +191,15 @@ public class MonteCarloSimmerTest {
                     "Candidate #" + i + " 2-ply WinProb mismatch: " + wp1 + " vs " + wp2);
         }
 
-        System.out.printf("PASS Test 2: Identical CRN results across 2 runs -> %s (2plyWP=%.4f%%, rollouts=%d)%n",
+        System.out.printf("PASS Test 3: Identical CRN results across 2 runs -> %s (2plyWP=%.4f%%, rollouts=%d)%n",
                 BotV2.sanitizeConsole(String.valueOf(r1.bestMove)), r1.bestTwoPlyWinProb * 100.0, r1.rolloutsCompleted);
     }
 
     /**
-     * Test 3: Verify top EXCHANGE candidate is injected into Top-K when within 5% WinProb of #1.
+     * Test 4: Verify top guard-passing EXCHANGE candidate is injected into Top-4 when within 3.5% of #1.
      */
-    private static void testExchangeInclusionWithinFivePercent(MoveGeneratorV2 generator, WinProbEvaluator ml) {
-        System.out.println("\n--- Test 3: Top EXCHANGE Inclusion Within 5% WinProb Gap ---");
+    private static void testExchangeInclusionWithinFunnel(MoveGeneratorV2 generator, WinProbEvaluator ml) {
+        System.out.println("\n--- Test 4: Top Guard-Passing EXCHANGE Inclusion Within 3.5% Funnel ---");
         Board board = buildMidgameBoard();
         List<Tile> rack = new ArrayList<>(Arrays.asList(
                 num("1", 1), op("+", 2), num("2", 1), eq(),
@@ -145,27 +207,27 @@ public class MonteCarloSimmerTest {
         ));
 
         List<MoveCandidate> generated = generator.generateCandidates(board, rack, 40, 200L);
-        List<MoveCandidate> plays = new ArrayList<>();
+        List<MoveCandidate> lowPlays = new ArrayList<>();
         MoveCandidate exchangeCand = null;
         for (MoveCandidate c : generated) {
-            if (c.actionType == MoveCandidate.ACTION_PLAY && plays.size() < 6) {
-                plays.add(c);
+            // Pick modest PLAY moves (rawScore < 20) so EXCHANGE passes MoveEvaluatorV2's sanity guard
+            if (c.actionType == MoveCandidate.ACTION_PLAY && c.rawScore < 20 && lowPlays.size() < 4) {
+                lowPlays.add(c);
             } else if (c.actionType == MoveCandidate.ACTION_EXCHANGE && exchangeCand == null) {
                 exchangeCand = c;
             }
         }
-        assertTrue(plays.size() == 6 && exchangeCand != null, "Test 3 setup requires 6 PLAY moves + 1 EXCHANGE");
+        assertTrue(lowPlays.size() == 4 && exchangeCand != null, "Test 4 setup requires 4 modest PLAY moves + 1 EXCHANGE");
 
-        // Rank 6 PLAY moves at 0.55..0.52 and place EXCHANGE at index 6 with 0.525 (within 5% of 0.55)
-        List<MoveCandidate> syntheticRanked = new ArrayList<>(7);
-        for (int i = 0; i < 6; i++) {
-            plays.get(i).winProb = 0.55 - i * 0.004;
-            syntheticRanked.add(plays.get(i));
+        List<MoveCandidate> syntheticRanked = new ArrayList<>(5);
+        for (int i = 0; i < 4; i++) {
+            lowPlays.get(i).winProb = 0.520 - i * 0.004;
+            syntheticRanked.add(lowPlays.get(i));
         }
-        exchangeCand.winProb = 0.525; // gap = 0.025 <= 0.05
+        exchangeCand.winProb = 0.500; // gap = 0.020 <= 0.035
         syntheticRanked.add(exchangeCand);
 
-        MonteCarloSimmer simmer = new MonteCarloSimmer(generator, ml, 6, 3, 300L);
+        MonteCarloSimmer simmer = new MonteCarloSimmer(generator, ml, 4, 4, 300L);
         MonteCarloSimmer.Result res = simmer.simulate(syntheticRanked, board, rack, 40, true, 8, 160, 160);
 
         boolean foundExchangeInShortlist = false;
@@ -175,19 +237,19 @@ public class MonteCarloSimmerTest {
                 break;
             }
         }
-        assertTrue(res.candidatesEvaluated == 6, "Shortlist size must remain capped at K=6");
-        assertTrue(foundExchangeInShortlist, "Top EXCHANGE within 5% of #1 must be included in Top-6");
-        assertTrue(res.elapsedMs <= MAX_ALLOWED_MS, "Test 3 exceeded 400ms budget: " + res.elapsedMs);
-        System.out.printf("PASS Test 3: EXCHANGE candidate included in Top-6 (rollouts=%d, time=%.2fms)%n",
+        assertTrue(res.candidatesEvaluated == 4, "Shortlist size must remain capped at K=4");
+        assertTrue(foundExchangeInShortlist, "Top guard-passing EXCHANGE within 3.5% of #1 must be included in Top-4");
+        assertTrue(res.elapsedMs <= MAX_ALLOWED_MS, "Test 4 exceeded 400ms budget: " + res.elapsedMs);
+        System.out.printf("PASS Test 4: EXCHANGE candidate included in Top-4 (rollouts=%d, time=%.2fms)%n",
                 res.rolloutsCompleted, res.elapsedMs);
     }
 
     /**
-     * Test 4: Verify BotV2 runs MonteCarloSimmer when tilesInBag > 0 and enableSimming == true,
+     * Test 5: Verify BotV2 runs MonteCarloSimmer when tilesInBag > 0 and enableSimming == true,
      * logs [Taipan 2.0] 2-Ply Sim: ..., stays within latency bounds, and applies the chosen move cleanly.
      */
     private static void testBotV2SimmingIntegration(MoveGeneratorV2 generator, MoveEvaluatorV2 evaluator) {
-        System.out.println("\n--- Test 4: BotV2 2-Ply Simming Integration ---");
+        System.out.println("\n--- Test 5: BotV2 2-Ply Simming Integration ---");
         Board board = buildMidgameBoard();
         List<Tile> rack = new ArrayList<>(Arrays.asList(
                 num("2", 1), op("+", 2), num("5", 2), eq(),
@@ -201,18 +263,18 @@ public class MonteCarloSimmerTest {
         assertTrue(bot.getLastSimResult() != null, "BotV2 must record lastSimResult when bag > 0 & enableSimming=true");
         assertTrue(bot.getLastSimTimeMs() >= 0.0 && bot.getLastSimTimeMs() <= MAX_ALLOWED_MS,
                 "BotV2 sim time exceeded 400ms: " + bot.getLastSimTimeMs());
-        assertTrue(bot.getLastSimRollouts() >= 1, "BotV2 must execute >= 1 sim rollout");
+        assertTrue(bot.getLastSimRollouts() >= 1, "BotV2 must execute >= 1 sim rollout on tied Bingos");
         assertTrue(EquationValidator.isValid(board), "Board after BotV2 move must remain valid");
         if (!applied.isEmpty()) {
             assertTrue(rack.size() == 8 - applied.size(), "Rack size must match placed tiles count");
         }
-        System.out.printf("PASS Test 4: BotV2 integrated 2-Ply Sim cleanly (rollouts=%d, simTime=%.2fms)%n",
+        System.out.printf("PASS Test 5: BotV2 integrated tuned 2-Ply Sim cleanly (rollouts=%d, simTime=%.2fms)%n",
                 bot.getLastSimRollouts(), bot.getLastSimTimeMs());
     }
 
     private static Board buildMidgameBoard() {
         Board board = new Board();
-        // Row 7 cols 5..11: 12 - 4 = 8 (covers START (7,7))
+        // Row 7 cols 5..9: 12 - 4 = 8 (covers START (7,7))
         placeHorizontal(board, 7, 5, new Tile[]{
                 num("12", 3), op("-", 2), num("4", 2), eq(), num("8", 2)
         });
