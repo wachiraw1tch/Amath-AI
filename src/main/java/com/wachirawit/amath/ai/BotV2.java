@@ -20,16 +20,21 @@ public class BotV2 extends BaseBot {
     private final MoveGeneratorV2 generator;
     private final MoveEvaluatorV2 evaluator;
     private final EndgameSolver endgameSolver;
+    private final MonteCarloSimmer simmer;
     private final long timeBudgetMs;
     private final boolean verboseLogging;
 
     private boolean enableEndgameSolver = true;
+    private boolean enableSimming = true;
 
     private List<MoveCandidate> lastRankedCandidates = Collections.emptyList();
     private MoveCandidate lastChosenCandidate = null;
     private List<Integer> lastSwapIndices = Collections.emptyList();
     private double lastEndgameTimeMs = -1.0;
     private EndgameSolver.Result lastEndgameResult = null;
+    private double lastSimTimeMs = -1.0;
+    private int lastSimRollouts = 0;
+    private MonteCarloSimmer.Result lastSimResult = null;
 
     public BotV2(String name) {
         this(name, 1500L, new MoveGeneratorV2(), new MoveEvaluatorV2(), true);
@@ -49,6 +54,7 @@ public class BotV2 extends BaseBot {
         this.generator = generator;
         this.evaluator = evaluator;
         this.endgameSolver = new EndgameSolver(this.generator);
+        this.simmer = new MonteCarloSimmer(this.generator, this.evaluator.getWinProbEvaluator());
         this.verboseLogging = verboseLogging;
     }
 
@@ -60,12 +66,32 @@ public class BotV2 extends BaseBot {
         this.enableEndgameSolver = enableEndgameSolver;
     }
 
+    public boolean isEnableSimming() {
+        return enableSimming;
+    }
+
+    public void setEnableSimming(boolean enableSimming) {
+        this.enableSimming = enableSimming;
+    }
+
     public double getLastEndgameTimeMs() {
         return lastEndgameTimeMs;
     }
 
     public EndgameSolver.Result getLastEndgameResult() {
         return lastEndgameResult;
+    }
+
+    public double getLastSimTimeMs() {
+        return lastSimTimeMs;
+    }
+
+    public int getLastSimRollouts() {
+        return lastSimRollouts;
+    }
+
+    public MonteCarloSimmer.Result getLastSimResult() {
+        return lastSimResult;
     }
 
     @Override
@@ -97,6 +123,9 @@ public class BotV2 extends BaseBot {
         this.lastSwapIndices = Collections.emptyList();
         this.lastEndgameTimeMs = -1.0;
         this.lastEndgameResult = null;
+        this.lastSimTimeMs = -1.0;
+        this.lastSimRollouts = 0;
+        this.lastSimResult = null;
 
         if (board == null || rack == null || rack.isEmpty()) {
             return new ArrayList<>();
@@ -165,10 +194,36 @@ public class BotV2 extends BaseBot {
                 break;
             }
         }
+
+        // 2-Ply Monte Carlo Simming refinement when tilesInBag > 0 and enabled
+        if (tilesInBag > 0 && enableSimming && ranked.size() > 1) {
+            MonteCarloSimmer.Result sim = simmer.simulate(
+                    ranked, board, rack, tilesInBag, actorIsFirst, turnNum, myScore, oppScore
+            );
+            this.lastSimResult = sim;
+            this.lastSimTimeMs = sim.elapsedMs;
+            this.lastSimRollouts = sim.rolloutsCompleted;
+
+            if (sim.bestMove != null) {
+                chosen = sim.bestMove;
+            }
+        }
+
         this.lastChosenCandidate = chosen;
 
         if (verboseLogging) {
             logTopCandidates(ranked, chosen, generated.size(), elapsedMs, tilesInBag == 0);
+            if (this.lastSimResult != null && this.lastSimResult.bestMove != null) {
+                MonteCarloSimmer.Result sim = this.lastSimResult;
+                System.out.printf("[%s] 2-Ply Sim: %s (cands=%d, rollouts=%d, 1plyWP=%.2f%%, 2plyWP=%.2f%%, time=%.1fms)%n",
+                        DISPLAY_NAME,
+                        sanitizeConsole(sim.bestMove.toString()),
+                        sim.candidatesEvaluated,
+                        sim.rolloutsCompleted,
+                        sim.bestOnePlyWinProb * 100.0,
+                        sim.bestTwoPlyWinProb * 100.0,
+                        sim.elapsedMs);
+            }
         }
 
         return applyChosenCandidate(board, rack, chosen);

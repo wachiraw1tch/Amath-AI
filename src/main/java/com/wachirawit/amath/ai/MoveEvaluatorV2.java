@@ -45,6 +45,10 @@ public class MoveEvaluatorV2 {
         return winProbEvaluator != null;
     }
 
+    public WinProbEvaluator getWinProbEvaluator() {
+        return winProbEvaluator;
+    }
+
     /**
      * Evaluates a single EXCHANGE action via lightweight Mini Monte Carlo (8 random draws from unseen tiles)
      * so MoveCoach and BotV2 share the exact same calibrated EXCHANGE win-probability scale.
