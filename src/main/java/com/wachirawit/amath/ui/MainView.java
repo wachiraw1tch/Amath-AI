@@ -212,9 +212,10 @@ public class MainView extends Application {
         lblLogo.setTextFill(Color.valueOf(INK));
         HBox.setMargin(lblLogo, new Insets(0, 14, 0, 0));
 
+        String botName = controller.getBot().getName();
         String statusText;
         if (controller.isGameOver()) statusText = "Game over";
-        else if (isBotThinking) statusText = "Bot is thinking...";
+        else if (isBotThinking) statusText = botName + " is thinking...";
         else if (isSwapping) statusText = "Exchanging tiles";
         else statusText = "Your turn";
         Label lblStatus = createText(statusText, 13, FontWeight.BOLD,
@@ -550,13 +551,14 @@ public class MainView extends Application {
         content.setPadding(new Insets(16));
 
         // 1. Score
+        String botName = controller.getBot().getName();
         int diff = controller.getPlayer().getScore() - controller.getBot().getScore();
         String diffText = (diff == 0) ? "Scores are level"
-                : (diff > 0 ? "You lead by " + diff : "Bot leads by " + (-diff));
+                : (diff > 0 ? "You lead by " + diff : botName + " leads by " + (-diff));
 
         VBox pBox = createScoreColumn("You", controller.getPlayer().getScore(),
                 controller.isPlayerTurn() && !controller.isGameOver(), PLAYER);
-        VBox bBox = createScoreColumn("Bot", controller.getBot().getScore(),
+        VBox bBox = createScoreColumn(botName, controller.getBot().getScore(),
                 !controller.isPlayerTurn() && !controller.isGameOver(), BOT);
         pBox.setPrefWidth(150);
         bBox.setPrefWidth(150);
@@ -1280,17 +1282,18 @@ public class MainView extends Application {
     private void showGameOverDialog() {
         int playerScore = controller.getPlayer().getScore();
         int botScore = controller.getBot().getScore();
+        String botName = controller.getBot().getName();
 
         String resultMessage;
         if (playerScore > botScore) resultMessage = "Congratulations! You Win!";
-        else if (botScore > playerScore) resultMessage = "Bot Wins! Better luck next time.";
+        else if (botScore > playerScore) resultMessage = botName + " Wins! Better luck next time.";
         else resultMessage = "It's a Draw! Close match.";
 
         Alert alert = new Alert(Alert.AlertType.INFORMATION);
         alert.setTitle("Game Over");
         alert.setHeaderText(resultMessage);
         alert.setContentText(controller.getGameOverSummary()
-                + "\n\nFinal Score -> Player: " + playerScore + " | Bot: " + botScore);
+                + "\n\nFinal Score -> Player: " + playerScore + " | " + botName + ": " + botScore);
         alert.showAndWait();
     }
     // =========================================================================
@@ -1334,7 +1337,8 @@ public class MainView extends Application {
         lblTotalBadge.setStyle("-fx-background-color: " + PLAYER + "; -fx-background-radius: 6; -fx-padding: 3 8;");
         header.getChildren().addAll(lblTitle, spacer, lblTotalBadge);
 
-        Label lblSub = new Label(String.format("Unseen = Bag (%d) + Bot (%d)", bagRem, botRackCnt));
+        Label lblSub = new Label(String.format("Unseen = Bag (%d) + %s (%d)",
+                bagRem, controller.getBot().getName(), botRackCnt));
         lblSub.setFont(Font.font(UI_FONT, FontWeight.NORMAL, 11));
         lblSub.setTextFill(Color.valueOf(MUTED));
 

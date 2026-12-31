@@ -77,12 +77,12 @@ public class GameController {
         this.board = new Board();
         this.tilePool = new TilePool();
         this.player = new Player("Player");
-        this.bot = new Player("Bot");
+        this.bot = new Player(BotV2.DISPLAY_NAME);
         this.isPlayerTurn = true;
         this.currentTurnPlacements = new ArrayList<>();
         this.lastBotPlacements = new ArrayList<>();
 
-        this.botBrain = new BotV2("BotV2", 1500);
+        this.botBrain = new BotV2(BotV2.DISPLAY_NAME, 1500);
         this.moveCoach = new MoveCoach();
 
         player.drawTiles(tilePool);
@@ -330,9 +330,11 @@ public class GameController {
 
         if (botBrain instanceof BotV2) {
             BotV2 v2Bot = (BotV2) botBrain;
+            String botName = bot.getName();
             List<PlacementRecord> botPlacements = v2Bot.makeMove(
                     board, bot.getRack(), bagBefore, false,
-                    turnNumber + 1, bot.getScore(), player.getScore()
+                    turnNumber + 1, bot.getScore(), player.getScore(),
+                    consecutivePasses, null
             );
             turnNumber++;
 
@@ -347,11 +349,11 @@ public class GameController {
                         bagBefore, bot.getScore(), player.getScore(), turnNumber
                 );
                 recordEvalPoint(turnNumber, playerWinProb, false,
-                        String.format("T%d Bot: +%d%s", turnNumber, turnScore, botPlacements.size() == 8 ? " [BINGO]" : ""));
-                lastBotSummary = String.format("Bot played %s for +%d points%s",
-                        tileCount(botPlacements.size()), turnScore, botPlacements.size() == 8 ? " [BINGO!]" : "");
-                addLog(String.format("T%d Bot: PLAY +%d (%s)%s",
-                        turnNumber, turnScore, tileCount(botPlacements.size()), botPlacements.size() == 8 ? " [BINGO]" : ""));
+                        String.format("T%d %s: +%d%s", turnNumber, botName, turnScore, botPlacements.size() == 8 ? " [BINGO]" : ""));
+                lastBotSummary = String.format("%s played %s for +%d points%s",
+                        botName, tileCount(botPlacements.size()), turnScore, botPlacements.size() == 8 ? " [BINGO!]" : "");
+                addLog(String.format("T%d %s: PLAY +%d (%s)%s",
+                        turnNumber, botName, turnScore, tileCount(botPlacements.size()), botPlacements.size() == 8 ? " [BINGO]" : ""));
 
                 StringBuilder placedStr = new StringBuilder();
                 for (PlacementRecord p : botPlacements) {
@@ -383,14 +385,14 @@ public class GameController {
                             board, keptTiles, new ArrayList<>(), 1, 0, toSwap.size(),
                             bagBefore, bot.getScore(), player.getScore(), turnNumber
                     );
-                    recordEvalPoint(turnNumber, playerWinProb, false, "T" + turnNumber + " Bot: SWAP (" + toSwap.size() + ")");
+                    recordEvalPoint(turnNumber, playerWinProb, false, "T" + turnNumber + " " + botName + ": SWAP (" + toSwap.size() + ")");
                     System.out.println("Action        : SWAP (" + toSwap.size() + " tiles)");
                     System.out.println("Swapped OUT   : " + formatRack(swappedTiles));
 
                     swapTilesForBot(toSwap);
                     consecutivePasses = 0;
-                    lastBotSummary = "Bot exchanged " + tileCount(toSwap.size());
-                    addLog("T" + turnNumber + " Bot: EXCHANGE (" + tileCount(toSwap.size()) + ")");
+                    lastBotSummary = botName + " exchanged " + tileCount(toSwap.size());
+                    addLog("T" + turnNumber + " " + botName + ": EXCHANGE (" + tileCount(toSwap.size()) + ")");
                     System.out.println("Rack AFTER    : " + formatRack(bot.getRack()));
                 } else {
                     consecutivePasses++;
@@ -398,9 +400,9 @@ public class GameController {
                             board, bot.getRack(), new ArrayList<>(), 0, 0, 0,
                             bagBefore, bot.getScore(), player.getScore(), turnNumber
                     );
-                    recordEvalPoint(turnNumber, playerWinProb, false, "T" + turnNumber + " Bot: PASS");
-                    lastBotSummary = "Bot passed (" + consecutivePasses + " of " + MAX_CONSECUTIVE_PASSES + " passes in a row)";
-                    addLog("T" + turnNumber + " Bot: PASS");
+                    recordEvalPoint(turnNumber, playerWinProb, false, "T" + turnNumber + " " + botName + ": PASS");
+                    lastBotSummary = botName + " passed (" + consecutivePasses + " of " + MAX_CONSECUTIVE_PASSES + " passes in a row)";
+                    addLog("T" + turnNumber + " " + botName + ": PASS");
                     System.out.println("Action        : PASS (Bag: " + bagBefore + " | Consecutive Passes: "
                             + consecutivePasses + "/" + MAX_CONSECUTIVE_PASSES + ")");
                 }
@@ -532,29 +534,30 @@ public class GameController {
         int botRackSum = sumRackScore(bot.getRack());
 
         StringBuilder sb = new StringBuilder();
+        String botName = bot.getName();
 
         if (playerOut) {
             int botPenalty = botRackSum * 2;
             bot.addScore(-botPenalty);
             sb.append("Reason: Player emptied rack (Bag empty)\n\n");
-            sb.append(String.format("Player : %d pts (No penalty)\n", player.getScore()));
-            sb.append(String.format("Bot    : %d - (%d x 2) = %d pts\n", botBefore, botRackSum, bot.getScore()));
-            sb.append("Bot Remaining Rack: ").append(formatRack(bot.getRack()));
+            sb.append(String.format("Player     : %d pts (No penalty)\n", player.getScore()));
+            sb.append(String.format("%-10s : %d - (%d x 2) = %d pts\n", botName, botBefore, botRackSum, bot.getScore()));
+            sb.append(botName).append(" Remaining Rack: ").append(formatRack(bot.getRack()));
         } else if (botOut) {
             int playerPenalty = playerRackSum * 2;
             player.addScore(-playerPenalty);
-            sb.append("Reason: Bot emptied rack (Bag empty)\n\n");
-            sb.append(String.format("Player : %d - (%d x 2) = %d pts\n", playerBefore, playerRackSum, player.getScore()));
-            sb.append(String.format("Bot    : %d pts (No penalty)\n", bot.getScore()));
+            sb.append("Reason: ").append(botName).append(" emptied rack (Bag empty)\n\n");
+            sb.append(String.format("Player     : %d - (%d x 2) = %d pts\n", playerBefore, playerRackSum, player.getScore()));
+            sb.append(String.format("%-10s : %d pts (No penalty)\n", botName, bot.getScore()));
             sb.append("Player Remaining Rack: ").append(formatRack(player.getRack()));
         } else {
             player.addScore(-playerRackSum);
             bot.addScore(-botRackSum);
             sb.append("Reason: 6 consecutive passes (Deadlock)\n\n");
-            sb.append(String.format("Player : %d - %d = %d pts  | Left: %s\n",
+            sb.append(String.format("Player     : %d - %d = %d pts  | Left: %s\n",
                     playerBefore, playerRackSum, player.getScore(), formatRack(player.getRack())));
-            sb.append(String.format("Bot    : %d - %d = %d pts  | Left: %s",
-                    botBefore, botRackSum, bot.getScore(), formatRack(bot.getRack())));
+            sb.append(String.format("%-10s : %d - %d = %d pts  | Left: %s",
+                    botName, botBefore, botRackSum, bot.getScore(), formatRack(bot.getRack())));
         }
 
         // Lock the eval bar to the actual result when the game ends

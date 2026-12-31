@@ -9,19 +9,27 @@ import java.util.Collections;
 import java.util.List;
 
 /**
- * V2 A-Math AI orchestrating MoveGeneratorV2 -> MoveEvaluatorV2 (WinProb LightGBM).
- * Includes Endgame Rack-out Guardrail (bag == 0) and Windows-safe console log sanitization.
+ * Taipan 2.0 (class name BotV2 kept for backward compatibility):
+ * Orchestrates MoveGeneratorV2 -> MoveEvaluatorV2 (WinProb LightGBM) -> EndgameSolver (bag == 0).
+ * Includes Endgame Rack-out Guardrail and Windows-safe console log sanitization.
  */
 public class BotV2 extends BaseBot {
 
+    public static final String DISPLAY_NAME = "Taipan 2.0";
+
     private final MoveGeneratorV2 generator;
     private final MoveEvaluatorV2 evaluator;
+    private final EndgameSolver endgameSolver;
     private final long timeBudgetMs;
     private final boolean verboseLogging;
+
+    private boolean enableEndgameSolver = true;
 
     private List<MoveCandidate> lastRankedCandidates = Collections.emptyList();
     private MoveCandidate lastChosenCandidate = null;
     private List<Integer> lastSwapIndices = Collections.emptyList();
+    private double lastEndgameTimeMs = -1.0;
+    private EndgameSolver.Result lastEndgameResult = null;
 
     public BotV2(String name) {
         this(name, 1500L, new MoveGeneratorV2(), new MoveEvaluatorV2(), true);
@@ -40,28 +48,87 @@ public class BotV2 extends BaseBot {
         this.timeBudgetMs = timeBudgetMs;
         this.generator = generator;
         this.evaluator = evaluator;
+        this.endgameSolver = new EndgameSolver(this.generator);
         this.verboseLogging = verboseLogging;
+    }
+
+    public boolean isEnableEndgameSolver() {
+        return enableEndgameSolver;
+    }
+
+    public void setEnableEndgameSolver(boolean enableEndgameSolver) {
+        this.enableEndgameSolver = enableEndgameSolver;
+    }
+
+    public double getLastEndgameTimeMs() {
+        return lastEndgameTimeMs;
+    }
+
+    public EndgameSolver.Result getLastEndgameResult() {
+        return lastEndgameResult;
     }
 
     @Override
     public void makeMove(Board board, List<Tile> rack) {
-        makeMove(board, rack, 20, false, 1, 0, 0);
+        makeMove(board, rack, 20, false, 1, 0, 0, 0, null);
     }
 
     /**
-     * Generates candidates via MoveGeneratorV2, ranks Top-K via MoveEvaluatorV2,
-     * applies the chosen PLAY move (mutating board & rack and setting chosenValues),
-     * or stores swap indices and returns an empty list for EXCHANGE / PASS.
+     * Backward-compatible entry point delegating to the full makeMove overload.
      */
     public List<PlacementRecord> makeMove(Board board, List<Tile> rack,
                                           int tilesInBag, boolean actorIsFirst,
                                           int turnNum, int myScore, int oppScore) {
+        return makeMove(board, rack, tilesInBag, actorIsFirst, turnNum, myScore, oppScore, 0, null);
+    }
+
+    /**
+     * Generates candidates via MoveGeneratorV2, ranks Top-K via MoveEvaluatorV2 (or delegates
+     * to EndgameSolver when tilesInBag == 0 and enableEndgameSolver == true), applies the
+     * chosen PLAY move (mutating board & rack and setting chosenValues), or stores swap
+     * indices and returns an empty list for EXCHANGE / PASS.
+     */
+    public List<PlacementRecord> makeMove(Board board, List<Tile> rack,
+                                          int tilesInBag, boolean actorIsFirst,
+                                          int turnNum, int myScore, int oppScore,
+                                          int consecutivePasses, List<Tile> knownOppRack) {
         this.lastRankedCandidates = Collections.emptyList();
         this.lastChosenCandidate = null;
         this.lastSwapIndices = Collections.emptyList();
+        this.lastEndgameTimeMs = -1.0;
+        this.lastEndgameResult = null;
 
         if (board == null || rack == null || rack.isEmpty()) {
             return new ArrayList<>();
+        }
+
+        // Exact EndgameSolver path when bag == 0 and enabled
+        if (tilesInBag == 0 && enableEndgameSolver) {
+            List<Tile> oppRack = (knownOppRack != null)
+                    ? knownOppRack
+                    : EndgameSolver.deriveOpponentRack(board, rack);
+
+            if (oppRack != null && !oppRack.isEmpty() && oppRack.size() <= 8) {
+                EndgameSolver.Result eg = endgameSolver.solve(
+                        board, rack, oppRack, myScore, oppScore, consecutivePasses
+                );
+                this.lastEndgameResult = eg;
+                this.lastEndgameTimeMs = eg.elapsedMs;
+
+                if (eg.bestMove != null) {
+                    this.lastChosenCandidate = eg.bestMove;
+                    this.lastRankedCandidates = Collections.singletonList(eg.bestMove);
+
+                    if (verboseLogging) {
+                        System.out.printf("[%s] EndgameSolver: %s (depth=%d, nodes=%d, spread=%+.1f, time=%.1fms)%n",
+                                DISPLAY_NAME,
+                                sanitizeConsole(eg.bestMove.toString()),
+                                eg.depthReached, eg.nodesVisited, eg.bestSpread, eg.elapsedMs);
+                    }
+
+                    return applyChosenCandidate(board, rack, eg.bestMove);
+                }
+            }
         }
 
         long t0 = System.nanoTime();
@@ -104,6 +171,10 @@ public class BotV2 extends BaseBot {
             logTopCandidates(ranked, chosen, generated.size(), elapsedMs, tilesInBag == 0);
         }
 
+        return applyChosenCandidate(board, rack, chosen);
+    }
+
+    private List<PlacementRecord> applyChosenCandidate(Board board, List<Tile> rack, MoveCandidate chosen) {
         if (chosen == null || chosen.actionType == MoveCandidate.ACTION_PASS) {
             return new ArrayList<>();
         }
@@ -113,7 +184,6 @@ public class BotV2 extends BaseBot {
             return new ArrayList<>();
         }
 
-        // Apply PLAY move to board & rack
         List<PlacementRecord> applied = new ArrayList<>(chosen.placements.size());
         for (int i = 0; i < chosen.placements.size(); i++) {
             PlacementRecord p = chosen.placements.get(i);
@@ -153,7 +223,7 @@ public class BotV2 extends BaseBot {
     private void logTopCandidates(List<MoveCandidate> ranked, MoveCandidate chosen,
                                   int totalGenerated, double elapsedMs, boolean isEndgame) {
         System.out.printf("[%s] Generated: %d | Evaluated Top-%d | ML=%s | Time: %.1f ms%n",
-                sanitizeConsole(name), totalGenerated, ranked.size(),
+                DISPLAY_NAME, totalGenerated, ranked.size(),
                 evaluator.isMlModelLoaded() ? "ON" : "OFF", elapsedMs);
         int limit = Math.min(5, ranked.size());
         for (int i = 0; i < limit; i++) {
