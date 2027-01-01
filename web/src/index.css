@@ -1,0 +1,44 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: 'Segoe UI', 'Helvetica Neue', 'Noto Sans', system-ui, -apple-system, sans-serif;
+    background-color: #DDE1D9;
+    color: #18211C;
+    margin: 0;
+  }
+
+  .font-num {
+    font-family: 'Franklin Gothic Medium', 'Avenir Next', 'Segoe UI', system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .font-mono-tech {
+    font-family: 'Cascadia Mono', 'Consolas', 'SF Mono', 'DejaVu Sans Mono', monospace;
+  }
+}
+
+/* Physical ivory tile lip styling matching A-Math Studio desktop aesthetic */
+.amath-tile {
+  box-shadow: inset 0 -3px 0 0 var(--tile-edge, #B7A77C), 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+.amath-tile-rack {
+  box-shadow: inset 0 -4px 0 0 var(--tile-edge, #B7A77C), 0 2px 4px rgba(0, 0, 0, 0.28);
+}
+
+/* Subtle slim scrollbar for side panels and history */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #C9CFC5;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #A7B0A2;
+}

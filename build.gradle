@@ -12,6 +12,10 @@ repositories {
 }
 
 dependencies {
+    implementation 'io.javalin:javalin:6.6.0'
+    implementation 'com.fasterxml.jackson.core:jackson-databind:2.18.3'
+    implementation 'org.slf4j:slf4j-simple:2.0.17'
+
     testImplementation platform('org.junit:junit-bom:5.10.0')
     testImplementation 'org.junit.jupiter:junit-jupiter'
 }
@@ -23,6 +27,22 @@ application {
 javafx {
     version = "17.0.6"
     modules = [ 'javafx.controls', 'javafx.fxml' ]
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+tasks.register('runApi', JavaExec) {
+    group = 'application'
+    description = 'Runs the A-Math Studio embedded Javalin REST API server'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.wachirawit.amath.api.ApiServer'
+    standardOutput = System.out
+    errorOutput = System.err
+    if (System.getenv('PORT') != null) {
+        environment 'PORT', System.getenv('PORT')
+    }
 }
 
 test {
