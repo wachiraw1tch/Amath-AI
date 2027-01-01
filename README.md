@@ -14,11 +14,14 @@ An end-to-end **A-Math (mathematical crossword) AI engine, real-time ML coaching
 
 ## Screenshots
 
-<!-- Drop your PNG screenshots into docs/ and update filenames if needed -->
 
-| Start Screen & Engine Roster | Game Studio (Board, Eval Bar & Coach) | Puzzle Trainer (8,208 Positions) |
-| :---: | :---: | :---: |
-| ![Start Screen](docs/screenshot-start.png) | ![Game Studio](docs/screenshot-game-studio.png) | ![Puzzle Trainer](docs/screenshot-puzzle-trainer.png) |
+### Game Studio (Board, Eval Bar & Live AI Coach)
+![Game Studio](docs/screenshot-game-studio.png)
+
+| Start Screen & Engine Roster | Puzzle Trainer (8,208 Positions) |
+| :---: | :---: |
+| ![Start Screen](docs/screenshot-start.png) | ![Puzzle Trainer](docs/screenshot-puzzle-trainer.png) |
+
 
 ---
 
