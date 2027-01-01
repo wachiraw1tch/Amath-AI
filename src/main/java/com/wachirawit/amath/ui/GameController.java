@@ -85,6 +85,11 @@ public class GameController {
     private boolean coachEnabled = true;
     private double playerWinProb = 0.534; // Initial value for the side moving first, based on 5,000 games
     private String lastEngineTelemetry = "";
+    private String lastBotPhase = "READY";
+    private String lastBotMode = "Ready";
+    private int lastBotRollouts = 0;
+    private int lastBotDepth = 0;
+    private double lastBotThinkMs = 0.0;
     
     public static class EvalPoint {
         public final int turn;
@@ -175,6 +180,11 @@ public class GameController {
     public FirstMover getFirstMoverOption() { return firstMoverOption; }
     public boolean didPlayerMoveFirst() { return playerMovesFirst; }
     public String getLastEngineTelemetry() { return lastEngineTelemetry; }
+    public String getLastBotPhase() { return lastBotPhase; }
+    public String getLastBotMode() { return lastBotMode; }
+    public int getLastBotRollouts() { return lastBotRollouts; }
+    public int getLastBotDepth() { return lastBotDepth; }
+    public double getLastBotThinkMs() { return lastBotThinkMs; }
     public String getGameOverReason() { return gameOverReason; }
     public int getPlayerPrePenaltyScore() { return playerPrePenaltyScore; }
     public int getBotPrePenaltyScore() { return botPrePenaltyScore; }
@@ -461,10 +471,25 @@ public class GameController {
             EndgameSolver.Result eg = v2Bot.getLastEndgameResult();
             MonteCarloSimmer.Result sim = v2Bot.getLastSimResult();
             if (eg != null) {
+                lastBotPhase = "ENDGAME";
+                lastBotMode = "EndgameSolver";
+                lastBotRollouts = 0;
+                lastBotDepth = eg.depthReached;
+                lastBotThinkMs = eg.elapsedMs;
                 lastEngineTelemetry = String.format("EndgameSolver • depth %d • %.0f ms", eg.depthReached, eg.elapsedMs);
             } else if (sim != null && v2Bot.getLastSimRollouts() > 0) {
+                lastBotPhase = "2-PLY-SIM";
+                lastBotMode = "2-Ply Sim";
+                lastBotRollouts = v2Bot.getLastSimRollouts();
+                lastBotDepth = 2;
+                lastBotThinkMs = totalTurnMs;
                 lastEngineTelemetry = String.format("2-Ply Sim • %d rollouts • %.0f ms", v2Bot.getLastSimRollouts(), totalTurnMs);
             } else {
+                lastBotPhase = "1-PLY";
+                lastBotMode = "1-Ply Fast-Path";
+                lastBotRollouts = 0;
+                lastBotDepth = 1;
+                lastBotThinkMs = totalTurnMs;
                 lastEngineTelemetry = String.format("1-Ply Fast-Path • %.0f ms", totalTurnMs);
             }
         } else if (botBrain instanceof OrcaBot) {
@@ -481,10 +506,25 @@ public class GameController {
             EndgameSolver.Result eg = orcaBot.getLastEndgameResult();
             MonteCarloSimmer.Result sim = orcaBot.getLastSimResult();
             if (eg != null) {
+                lastBotPhase = "ENDGAME";
+                lastBotMode = "EndgameSolver";
+                lastBotRollouts = 0;
+                lastBotDepth = eg.depthReached;
+                lastBotThinkMs = eg.elapsedMs;
                 lastEngineTelemetry = String.format("EndgameSolver • depth %d • %.0f ms", eg.depthReached, eg.elapsedMs);
             } else if (sim != null && orcaBot.getLastSimRollouts() > 0) {
+                lastBotPhase = "2-PLY-CVAR";
+                lastBotMode = "2-Ply CVaR Sim";
+                lastBotRollouts = orcaBot.getLastSimRollouts();
+                lastBotDepth = 2;
+                lastBotThinkMs = totalTurnMs;
                 lastEngineTelemetry = String.format("2-Ply CVaR Sim • %d rollouts • %.0f ms", orcaBot.getLastSimRollouts(), totalTurnMs);
             } else {
+                lastBotPhase = "1-PLY";
+                lastBotMode = "1-Ply Fast-Path";
+                lastBotRollouts = 0;
+                lastBotDepth = 1;
+                lastBotThinkMs = totalTurnMs;
                 lastEngineTelemetry = String.format("1-Ply Fast-Path • %.0f ms", totalTurnMs);
             }
         } else if (botBrain instanceof HeuristicBot) {
@@ -494,6 +534,11 @@ public class GameController {
             if (botPlacements.isEmpty() && bagBefore >= MIN_BAG_TO_SWAP) {
                 toSwap = new ArrayList<>(hBot.chooseTilesToSwap(bot.getRack()));
             }
+            lastBotPhase = "1-PLY";
+            lastBotMode = "1-Ply Heuristic";
+            lastBotRollouts = 0;
+            lastBotDepth = 1;
+            lastBotThinkMs = totalTurnMs;
             lastEngineTelemetry = String.format("1-Ply Heuristic • %.0f ms", totalTurnMs);
         }
 
