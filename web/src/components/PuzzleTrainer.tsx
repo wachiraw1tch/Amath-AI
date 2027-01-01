@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Crown,
   Eye,
   EyeOff,
   Flame,
@@ -26,13 +27,16 @@ import {
 import type {
   GhostTileDto,
   PuzzleAttemptResponse,
-  PuzzleCategory,
   PuzzleDetailResponse,
+  PuzzleFilterCategory,
   PuzzleHintResponse,
   PuzzleSummaryDto,
 } from '../types/api';
 import {
+  getFilterLabel,
+  HARD_BINGO_META,
   loadPuzzleStreak,
+  matchesPuzzleCategory,
   PUZZLE_CATEGORY_META,
   savePuzzleStreak,
   type PuzzleStreakState,
@@ -44,7 +48,7 @@ import { TileTracker } from './TileTracker';
 interface PuzzleTrainerProps {
   puzzles: PuzzleSummaryDto[];
   initialPuzzleId: string;
-  initialCategory?: 'ALL' | PuzzleCategory;
+  initialCategory?: PuzzleFilterCategory;
   solvedIds: Set<string>;
   onMarkSolved: (puzzleId: string) => void;
   onExitToLobby: () => void;
@@ -58,7 +62,7 @@ export function PuzzleTrainer({
   onMarkSolved,
   onExitToLobby,
 }: PuzzleTrainerProps) {
-  const [selectedCategory, setSelectedCategory] = useState<'ALL' | PuzzleCategory>(initialCategory);
+  const [selectedCategory, setSelectedCategory] = useState<PuzzleFilterCategory>(initialCategory);
   const [currentPuzzleId, setCurrentPuzzleId] = useState<string>(initialPuzzleId);
   const [puzzle, setPuzzle] = useState<PuzzleDetailResponse | null>(null);
   const [isLoadingPuzzle, setIsLoadingPuzzle] = useState<boolean>(true);
@@ -75,6 +79,7 @@ export function PuzzleTrainer({
     summary: string;
     score: number;
     tiles: GhostTileDto[];
+    hardTags: string[] | null;
     fromRevealButton: boolean;
   } | null>(null);
   const [showSolutionOverlay, setShowSolutionOverlay] = useState(false);
@@ -82,10 +87,9 @@ export function PuzzleTrainer({
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [streak, setStreak] = useState<PuzzleStreakState>(() => loadPuzzleStreak());
 
-  // Active navigation list respects the chosen category filter
+  // Active navigation list respects the chosen category filter (including HARD_BINGO)
   const activeList = useMemo(() => {
-    if (selectedCategory === 'ALL') return puzzles;
-    return puzzles.filter((p) => p.category === selectedCategory);
+    return puzzles.filter((p) => matchesPuzzleCategory(p, selectedCategory));
   }, [puzzles, selectedCategory]);
 
   const currentIdxInList = useMemo(() => {
@@ -148,6 +152,7 @@ export function PuzzleTrainer({
             summary: res.bestMoveSummary,
             score: res.bestMoveScore,
             tiles: res.bestMoveTiles,
+            hardTags: res.hardTags,
             fromRevealButton: false,
           });
         }
@@ -185,6 +190,7 @@ export function PuzzleTrainer({
           summary: hint.bestMoveSummary,
           score: hint.bestMoveScore,
           tiles: hint.bestMoveTiles,
+          hardTags: hint.hardTags,
           fromRevealButton: true,
         });
         setShowSolutionOverlay(true);
@@ -211,9 +217,9 @@ export function PuzzleTrainer({
     setCurrentPuzzleId(activeList[nextIdx].puzzleId);
   };
 
-  const handleCategoryChange = (cat: 'ALL' | PuzzleCategory) => {
+  const handleCategoryChange = (cat: PuzzleFilterCategory) => {
     setSelectedCategory(cat);
-    const nextList = cat === 'ALL' ? puzzles : puzzles.filter((p) => p.category === cat);
+    const nextList = puzzles.filter((p) => matchesPuzzleCategory(p, cat));
     if (nextList.length > 0 && !nextList.some((p) => p.puzzleId === currentPuzzleId)) {
       const firstUnsolved = nextList.find((p) => !solvedIds.has(p.puzzleId)) ?? nextList[0];
       setCurrentPuzzleId(firstUnsolved.puzzleId);
@@ -225,7 +231,9 @@ export function PuzzleTrainer({
   const progressPct = totalCount > 0 ? Math.min(100, (solvedCount / totalCount) * 100) : 0;
 
   const catMeta = puzzle
-    ? PUZZLE_CATEGORY_META[puzzle.category]
+    ? puzzle.isHardBingo
+      ? HARD_BINGO_META
+      : PUZZLE_CATEGORY_META[puzzle.category]
     : PUZZLE_CATEGORY_META.HIDDEN_BINGO;
   const isCurrentSolved = puzzle ? solvedIds.has(puzzle.puzzleId) : false;
 
@@ -391,12 +399,24 @@ export function PuzzleTrainer({
                       <h2 className="font-num text-xl font-bold text-[#18211C] leading-none">
                         {puzzle.puzzleId}
                       </h2>
-                      <span
-                        className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded text-white"
-                        style={{ backgroundColor: catMeta.accent }}
-                      >
-                        {catMeta.label}
-                      </span>
+                      {puzzle.isHardBingo ? (
+                        <span
+                          className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wide px-2 py-0.5 rounded text-white"
+                          style={{
+                            background: 'linear-gradient(90deg, #9F1239 0%, #D97706 100%)',
+                          }}
+                        >
+                          <Crown className="h-3 w-3 text-[#FDE68A]" />
+                          Hard Bingo
+                        </span>
+                      ) : (
+                        <span
+                          className="text-[10px] font-bold uppercase tracking-wide px-2 py-0.5 rounded text-white"
+                          style={{ backgroundColor: catMeta.accent }}
+                        >
+                          {catMeta.label}
+                        </span>
+                      )}
                     </div>
                     <p className="mt-1 text-[11px] text-[#576159]">
                       Game #{puzzle.sourceGame} • Turn {puzzle.turnNum} • Bag: {puzzle.tilesInBag} •{' '}
@@ -612,6 +632,27 @@ export function PuzzleTrainer({
 
                   <p className="text-xs text-[#2D3832] leading-snug">{attemptResult.feedback}</p>
 
+                  {attemptResult.solved &&
+                    attemptResult.hardTags &&
+                    attemptResult.hardTags.length > 0 && (
+                      <div className="pt-1 space-y-1">
+                        <div className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-[#9F1239]">
+                          <Crown className="h-3 w-3 text-[#D97706]" />
+                          Hard Bingo Traits
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {attemptResult.hardTags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FFF1F2] text-[#9F1239] border border-[#FDA4AF]"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                   {attemptResult.solved && (
                     <div className="flex flex-wrap gap-2 pt-1">
                       {revealedSolution && (
@@ -661,6 +702,24 @@ export function PuzzleTrainer({
                   <div className="font-mono-tech text-sm font-bold text-[#18211C]">
                     {revealedSolution.summary}
                   </div>
+                  {revealedSolution.hardTags && revealedSolution.hardTags.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-[#9F1239]">
+                        <Crown className="h-3 w-3 text-[#D97706]" />
+                        Hard Bingo Traits
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {revealedSolution.hardTags.map((tag) => (
+                          <span
+                            key={tag}
+                            className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FFF1F2] text-[#9F1239] border border-[#FDA4AF]"
+                          >
+                            {tag}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={() => setShowSolutionOverlay((v) => !v)}
@@ -713,11 +772,7 @@ export function PuzzleTrainer({
                 <div className="flex items-center justify-between text-[11px] text-[#576159]">
                   <span>
                     Filter:{' '}
-                    <strong className="text-[#18211C]">
-                      {selectedCategory === 'ALL'
-                        ? 'All Categories'
-                        : PUZZLE_CATEGORY_META[selectedCategory].label}
-                    </strong>
+                    <strong className="text-[#18211C]">{getFilterLabel(selectedCategory)}</strong>
                     {currentIdxInList >= 0 && (
                       <>
                         {' '}

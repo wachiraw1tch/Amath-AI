@@ -137,7 +137,7 @@ public class ApiServer {
             ctx.json(manager.passTurn(gameId));
         });
 
-        // 8. List Puzzles (supports optional ?category=&search=&offset=&limit=)
+        // 8. List Puzzles (supports optional ?category=&search=&offset=&limit=, including HARD_BINGO)
         app.get("/api/puzzles", ctx -> {
             String category = ctx.queryParam("category");
             String search = ctx.queryParam("search");
@@ -145,6 +145,9 @@ public class ApiServer {
             Integer limit = parseOptionalInt(ctx.queryParam("limit"));
             ctx.json(puzzles.listPuzzles(category, search, offset, limit));
         });
+
+        // 8b. Puzzle Category Counts Summary (including HARD_BINGO)
+        app.get("/api/puzzles/counts", ctx -> ctx.json(puzzles.getCategoryCounts()));
 
         // 9. Get Playable Puzzle State (no solution leaked)
         app.get("/api/puzzles/{id}", ctx -> {
@@ -239,7 +242,9 @@ public class ApiServer {
         System.out.println("            POST /api/games/{id}/play");
         System.out.println("            POST /api/games/{id}/exchange");
         System.out.println("            POST /api/games/{id}/pass");
-        System.out.println("            GET  /api/puzzles (" + server.getPuzzleService().getPuzzleCount() + " loaded)");
+        System.out.println("            GET  /api/puzzles (" + server.getPuzzleService().getPuzzleCount()
+                + " loaded, " + server.getPuzzleService().getHardBingoCount() + " HARD_BINGO)");
+        System.out.println("            GET  /api/puzzles/counts");
         System.out.println("            GET  /api/puzzles/{id}");
         System.out.println("            POST /api/puzzles/{id}/attempt");
         System.out.println("            POST /api/puzzles/{id}/hint");

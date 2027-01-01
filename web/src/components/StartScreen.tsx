@@ -3,6 +3,8 @@ import {
   ArrowRight,
   CheckCircle2,
   Cpu,
+  Crown,
+  Flame,
   GraduationCap,
   Play,
   Puzzle,
@@ -19,9 +21,14 @@ import type {
   FirstMoverOption,
   MatchConfig,
   PuzzleCategory,
+  PuzzleFilterCategory,
   PuzzleSummaryDto,
 } from '../types/api';
-import { ALL_PUZZLE_CATEGORIES, PUZZLE_CATEGORY_META } from '../utils/puzzleProgress';
+import {
+  ALL_PUZZLE_CATEGORIES,
+  HARD_BINGO_META,
+  PUZZLE_CATEGORY_META,
+} from '../utils/puzzleProgress';
 
 interface StartScreenProps {
   initialConfig: MatchConfig;
@@ -32,7 +39,7 @@ interface StartScreenProps {
   solvedIds: Set<string>;
   onReloadPuzzles: () => void;
   onStartMatch: (config: MatchConfig) => void;
-  onOpenPuzzles: (category: 'ALL' | PuzzleCategory) => void;
+  onOpenPuzzles: (category: PuzzleFilterCategory) => void;
 }
 
 const FALLBACK_BOTS: BotCatalogItem[] = [
@@ -122,16 +129,22 @@ export function StartScreen({
   }, []);
 
   const categoryStats = useMemo(() => {
-    const map: Record<PuzzleCategory, { total: number; solved: number }> = {
+    const map: Record<PuzzleCategory | 'HARD_BINGO', { total: number; solved: number }> = {
       HIDDEN_BINGO: { total: 0, solved: 0 },
+      HARD_BINGO: { total: 0, solved: 0 },
       TACTICAL_BEST: { total: 0, solved: 0 },
       DOUBLE_BLANK: { total: 0, solved: 0 },
       ANTI_TRAP: { total: 0, solved: 0 },
     };
     for (const p of puzzles) {
+      const isSolved = solvedIds.has(p.puzzleId);
       if (map[p.category]) {
         map[p.category].total++;
-        if (solvedIds.has(p.puzzleId)) map[p.category].solved++;
+        if (isSolved) map[p.category].solved++;
+      }
+      if (p.isHardBingo) {
+        map.HARD_BINGO.total++;
+        if (isSolved) map.HARD_BINGO.solved++;
       }
     }
     return map;
@@ -522,8 +535,8 @@ export function StartScreen({
             ) : (
               /* PUZZLE TRAINER LOBBY VIEW */
               <div className="space-y-6">
-                <section>
-                  <div className="flex items-center justify-between mb-3">
+                <section className="space-y-4">
+                  <div className="flex items-center justify-between">
                     <h2 className="text-xs font-bold uppercase tracking-wider text-[#576159]">
                       Choose a Training Category
                     </h2>
@@ -532,6 +545,71 @@ export function StartScreen({
                       Solved
                     </span>
                   </div>
+
+                  {/* Elite HARD BINGO Featured Card */}
+                  {(() => {
+                    const hb = categoryStats.HARD_BINGO;
+                    return (
+                      <button
+                        type="button"
+                        disabled={hb.total === 0}
+                        onClick={() => onOpenPuzzles('HARD_BINGO')}
+                        style={{
+                          borderColor: HARD_BINGO_META.border,
+                          background: 'linear-gradient(135deg, #FFF1F2 0%, #FFFBEB 100%)',
+                        }}
+                        className="group relative w-full text-left rounded-xl border-2 p-5 transition-all hover:shadow-md cursor-pointer disabled:opacity-50 overflow-hidden"
+                      >
+                        <div
+                          className="absolute inset-x-0 top-0 h-1.5"
+                          style={{
+                            background: 'linear-gradient(90deg, #9F1239 0%, #D97706 100%)',
+                          }}
+                        />
+
+                        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pt-0.5">
+                          <div className="flex items-start gap-3.5">
+                            <div
+                              className="w-11 h-11 rounded-lg flex items-center justify-center shrink-0 text-[#FDE68A] shadow-xs"
+                              style={{
+                                background: 'linear-gradient(135deg, #9F1239 0%, #B45309 100%)',
+                              }}
+                            >
+                              <Crown className="h-5 w-5" />
+                            </div>
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2 flex-wrap">
+                                <span
+                                  className="inline-flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded text-white"
+                                  style={{ backgroundColor: HARD_BINGO_META.accent }}
+                                >
+                                  <Flame className="h-3 w-3 text-[#FDE68A]" />
+                                  HARD BINGO
+                                </span>
+                                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-[#FEF3C7] text-[#92400E] border border-[#FCD34D]">
+                                  Elite Curated • 0 Blanks
+                                </span>
+                              </div>
+                              <p className="text-xs text-[#2D3832] leading-relaxed max-w-2xl">
+                                The toughest no-blank 8-tile Bingos curated from real self-play:
+                                multi-anchor bridges, cross-equations, tricky division, double
+                                equals, and heavy tiles.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="sm:text-right shrink-0 flex sm:flex-col items-center sm:items-end justify-between gap-1.5 border-t sm:border-t-0 pt-2.5 sm:pt-0 border-[#F59E0B]/25">
+                            <span className="font-num text-sm font-bold text-[#9F1239]">
+                              {hb.solved.toLocaleString()} / {hb.total.toLocaleString()} solved
+                            </span>
+                            <span className="inline-flex items-center gap-1 text-xs font-bold text-[#92400E] group-hover:translate-x-0.5 transition-transform">
+                              Challenge Hard Bingos <ArrowRight className="h-3.5 w-3.5" />
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })()}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     {ALL_PUZZLE_CATEGORIES.map((cat) => {

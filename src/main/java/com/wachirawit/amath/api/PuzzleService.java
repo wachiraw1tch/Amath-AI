@@ -28,6 +28,8 @@ import java.util.*;
 public class PuzzleService {
 
     public static final Path DEFAULT_PUZZLE_FILE = Paths.get("data", "puzzles.jsonl");
+    public static final String VIRTUAL_CATEGORY_HARD_BINGO = "HARD_BINGO";
+    public static final int HARD_BINGO_THRESHOLD = 5;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final Map<String, Integer> STANDARD_BAG_COUNTS = buildStandardBagCounts();
@@ -80,8 +82,22 @@ public class PuzzleService {
         public String highest_raw_preview;
     }
 
+    private static class HardBingoEval {
+        final boolean isHardBingo;
+        final int score;
+        final List<String> hardTags;
+
+        HardBingoEval(boolean isHardBingo, int score, List<String> hardTags) {
+            this.isHardBingo = isHardBingo;
+            this.score = score;
+            this.hardTags = hardTags;
+        }
+    }
+
     private static class PuzzleEntry {
         final RawPuzzle raw;
+        final boolean isHardBingo;
+        final List<String> hardTags;
         final String difficulty;
         final String objectiveTagline;
         final String objectiveText;
@@ -89,12 +105,18 @@ public class PuzzleService {
 
         PuzzleEntry(RawPuzzle raw) {
             this.raw = raw;
-            this.difficulty = deriveDifficulty(raw);
+            HardBingoEval hb = evaluateHardBingo(raw);
+            this.isHardBingo = hb.isHardBingo;
+            this.hardTags = hb.hardTags;
+            this.difficulty = hb.isHardBingo
+                    ? (hb.score >= 6 ? "Master" : "Hard")
+                    : deriveDifficulty(raw);
             this.objectiveTagline = categoryTagline(raw.category);
             this.objectiveText = categoryObjectiveText(raw.category);
             this.summaryDto = new PuzzleSummaryDto(
                     raw.puzzle_id,
                     raw.category,
+                    this.isHardBingo,
                     raw.source_game,
                     raw.turn_num,
                     raw.tiles_in_bag,
@@ -108,6 +130,7 @@ public class PuzzleService {
 
     private final Map<String, PuzzleEntry> puzzlesById = new LinkedHashMap<>();
     private final List<PuzzleSummaryDto> allSummaries = new ArrayList<>();
+    private int hardBingoCount = 0;
     private final WinProbEvaluator winProbEvaluator;
 
     public PuzzleService() {
@@ -154,6 +177,9 @@ public class PuzzleService {
                         PuzzleEntry entry = new PuzzleEntry(raw);
                         puzzlesById.put(raw.puzzle_id, entry);
                         allSummaries.add(entry.summaryDto);
+                        if (entry.isHardBingo) {
+                            hardBingoCount++;
+                        }
                         loaded++;
                     }
                 } catch (Exception parseEx) {
@@ -164,11 +190,30 @@ public class PuzzleService {
             System.err.println("[PuzzleService] Failed reading puzzle dataset: " + e.getMessage());
         }
         System.out.println("[PuzzleService] Loaded " + loaded + " puzzles from " + puzzleFile
+                + " (HARD_BINGO curated: " + hardBingoCount + ")"
                 + (skipped > 0 ? " (skipped " + skipped + " malformed lines)" : ""));
     }
 
     public int getPuzzleCount() {
         return allSummaries.size();
+    }
+
+    public int getHardBingoCount() {
+        return hardBingoCount;
+    }
+
+    public Map<String, Integer> getCategoryCounts() {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        counts.put("ALL", allSummaries.size());
+        counts.put("HIDDEN_BINGO", 0);
+        counts.put(VIRTUAL_CATEGORY_HARD_BINGO, hardBingoCount);
+        counts.put("TACTICAL_BEST", 0);
+        counts.put("DOUBLE_BLANK", 0);
+        counts.put("ANTI_TRAP", 0);
+        for (PuzzleSummaryDto s : allSummaries) {
+            counts.merge(s.category, 1, Integer::sum);
+        }
+        return counts;
     }
 
     public List<PuzzleSummaryDto> listPuzzles(String categoryFilter, String searchQuery, Integer offset, Integer limit) {
@@ -186,7 +231,13 @@ public class PuzzleService {
         } else {
             source = new ArrayList<>();
             for (PuzzleSummaryDto s : allSummaries) {
-                if (catNorm != null && !catNorm.equals(s.category)) continue;
+                if (catNorm != null) {
+                    if (VIRTUAL_CATEGORY_HARD_BINGO.equals(catNorm)) {
+                        if (!s.isHardBingo) continue;
+                    } else if (!catNorm.equals(s.category)) {
+                        continue;
+                    }
+                }
                 if (qNorm != null && !s.puzzleId.toUpperCase(Locale.ROOT).contains(qNorm)) continue;
                 source.add(s);
             }
@@ -249,6 +300,7 @@ public class PuzzleService {
         return new PuzzleDetailResponse(
                 p.puzzle_id,
                 p.category,
+                entry.isHardBingo,
                 p.source_game,
                 p.turn_num,
                 p.tiles_in_bag,
@@ -312,6 +364,7 @@ public class PuzzleService {
                     tilesUsed,
                     null,
                     null,
+                    null,
                     null
             );
         }
@@ -334,7 +387,8 @@ public class PuzzleService {
                 tilesUsed,
                 cleanSolutionEq,
                 p.solution.raw_score,
-                ghosts
+                ghosts,
+                entry.isHardBingo ? entry.hardTags : null
         );
     }
 
@@ -543,7 +597,8 @@ public class PuzzleService {
                 feedback,
                 solved ? solEquation : null,
                 solved ? solScore : null,
-                solved ? buildSolutionGhosts(p.solution.placements) : null
+                solved ? buildSolutionGhosts(p.solution.placements) : null,
+                (solved && entry.isHardBingo) ? entry.hardTags : null
         );
     }
 
@@ -781,6 +836,152 @@ public class PuzzleService {
             case "19": return 7;
             default: return 1;
         }
+    }
+
+    private static HardBingoEval evaluateHardBingo(RawPuzzle p) {
+        if (p == null || !"HIDDEN_BINGO".equals(p.category)
+                || p.rack == null || p.solution == null
+                || p.solution.placements == null || p.solution.placements.isEmpty()) {
+            return new HardBingoEval(false, 0, Collections.emptyList());
+        }
+
+        int blanksInRack = 0;
+        int twoDigitsInRack = 0;
+        for (String face : p.rack) {
+            if (face == null || face.isEmpty() || "BLANK".equalsIgnoreCase(face)) {
+                blanksInRack++;
+            } else if (face.length() == 2 && Character.isDigit(face.charAt(0)) && Character.isDigit(face.charAt(1))) {
+                twoDigitsInRack++;
+            }
+        }
+        // Mandatory rule: HARD_BINGO requires 0 BLANK tiles in rack
+        if (blanksInRack > 0) {
+            return new HardBingoEval(false, 0, Collections.emptyList());
+        }
+
+        String[][] grid = new String[15][15];
+        boolean[][] orig = new boolean[15][15];
+        if (p.board_tiles != null) {
+            for (RawPlacement bt : p.board_tiles) {
+                if (bt.r >= 0 && bt.r < 15 && bt.c >= 0 && bt.c < 15) {
+                    grid[bt.r][bt.c] = (bt.val != null && !bt.val.isBlank()) ? bt.val : bt.face;
+                    orig[bt.r][bt.c] = true;
+                }
+            }
+        }
+
+        List<RawPlacement> pls = p.solution.placements;
+        boolean isHoriz = isHorizontalPlacements(pls);
+        int minR = 14, maxR = 0, minC = 14, maxC = 0;
+        for (RawPlacement sp : pls) {
+            if (sp.r >= 0 && sp.r < 15 && sp.c >= 0 && sp.c < 15) {
+                grid[sp.r][sp.c] = (sp.val != null && !sp.val.isBlank()) ? sp.val : sp.face;
+                if (sp.r < minR) minR = sp.r;
+                if (sp.r > maxR) maxR = sp.r;
+                if (sp.c < minC) minC = sp.c;
+                if (sp.c > maxC) maxC = sp.c;
+            }
+        }
+
+        List<String> mainLine = new ArrayList<>();
+        int existingInMain = 0;
+        if (isHoriz) {
+            int r = pls.get(0).r;
+            int s = minC;
+            while (s > 0 && grid[r][s - 1] != null) s--;
+            int e = maxC;
+            while (e < 14 && grid[r][e + 1] != null) e++;
+            for (int c = s; c <= e; c++) {
+                if (grid[r][c] != null) {
+                    mainLine.add(grid[r][c]);
+                    if (orig[r][c]) existingInMain++;
+                }
+            }
+        } else {
+            int c = pls.get(0).c;
+            int s = minR;
+            while (s > 0 && grid[s - 1][c] != null) s--;
+            int e = maxR;
+            while (e < 14 && grid[e + 1][c] != null) e++;
+            for (int r = s; r <= e; r++) {
+                if (grid[r][c] != null) {
+                    mainLine.add(grid[r][c]);
+                    if (orig[r][c]) existingInMain++;
+                }
+            }
+        }
+
+        int crossCount = 0;
+        for (RawPlacement sp : pls) {
+            if (isHoriz) {
+                boolean hasUp = sp.r > 0 && grid[sp.r - 1][sp.c] != null;
+                boolean hasDn = sp.r < 14 && grid[sp.r + 1][sp.c] != null;
+                if (hasUp || hasDn) crossCount++;
+            } else {
+                boolean hasL = sp.c > 0 && grid[sp.r][sp.c - 1] != null;
+                boolean hasR = sp.c < 14 && grid[sp.r][sp.c + 1] != null;
+                if (hasL || hasR) crossCount++;
+            }
+        }
+
+        int eqCount = 0;
+        boolean hasDiv = false;
+        boolean hasZeroCancel = false;
+        for (int i = 0; i < mainLine.size(); i++) {
+            String tok = normalizeVal(mainLine.get(i));
+            if ("=".equals(tok)) eqCount++;
+            if ("÷".equals(tok)) hasDiv = true;
+            if ("0".equals(tok)) {
+                boolean prevDigit = (i > 0) && isNumericToken(mainLine.get(i - 1));
+                boolean nextDigit = (i + 1 < mainLine.size()) && isNumericToken(mainLine.get(i + 1));
+                if (!prevDigit && !nextDigit) {
+                    boolean prevMul = (i > 0) && "x".equals(normalizeVal(mainLine.get(i - 1)));
+                    boolean nextMul = (i + 1 < mainLine.size()) && "x".equals(normalizeVal(mainLine.get(i + 1)));
+                    if (prevMul || nextMul) {
+                        hasZeroCancel = true;
+                    }
+                }
+            }
+        }
+
+        int score = 2; // No Blank (+2)
+        List<String> tags = new ArrayList<>();
+        tags.add("No Blank");
+
+        if (existingInMain >= 2 || crossCount >= 1) {
+            score += 2;
+            tags.add(crossCount >= 1 ? "Cross-Equation" : "Multi-Anchor");
+        }
+        if (eqCount >= 2) {
+            score += 1;
+            tags.add("Double =");
+        }
+        if (hasDiv) {
+            score += 1;
+            tags.add("Division");
+        } else if (hasZeroCancel) {
+            score += 1;
+            tags.add("Zero-Cancel");
+        }
+        if (twoDigitsInRack >= 2) {
+            score += 1;
+            tags.add("Heavy Tiles");
+        }
+        if (mainLine.size() >= 10 || p.equity_gap >= 50.0) {
+            score += 1;
+            tags.add(mainLine.size() >= 10 ? "Long Line" : "Sharp Margin");
+        }
+
+        boolean isHard = (score >= HARD_BINGO_THRESHOLD);
+        return new HardBingoEval(isHard, score, isHard ? Collections.unmodifiableList(tags) : Collections.emptyList());
+    }
+
+    private static boolean isNumericToken(String tok) {
+        if (tok == null || tok.isEmpty()) return false;
+        for (int i = 0; i < tok.length(); i++) {
+            if (!Character.isDigit(tok.charAt(i))) return false;
+        }
+        return true;
     }
 
     private static String deriveDifficulty(RawPuzzle p) {

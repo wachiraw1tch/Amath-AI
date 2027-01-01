@@ -346,6 +346,7 @@ public final class ApiDtos {
     public static class PuzzleSummaryDto {
         public final String puzzleId;
         public final String category;
+        public final boolean isHardBingo;
         public final int sourceGame;
         public final int turnNum;
         public final int tilesInBag;
@@ -354,11 +355,12 @@ public final class ApiDtos {
         public final int myScore;
         public final int oppScore;
 
-        public PuzzleSummaryDto(String puzzleId, String category, int sourceGame, int turnNum,
-                                int tilesInBag, String difficulty, String objectiveTagline,
-                                int myScore, int oppScore) {
+        public PuzzleSummaryDto(String puzzleId, String category, boolean isHardBingo,
+                                int sourceGame, int turnNum, int tilesInBag, String difficulty,
+                                String objectiveTagline, int myScore, int oppScore) {
             this.puzzleId = puzzleId;
             this.category = category;
+            this.isHardBingo = isHardBingo;
             this.sourceGame = sourceGame;
             this.turnNum = turnNum;
             this.tilesInBag = tilesInBag;
@@ -372,6 +374,7 @@ public final class ApiDtos {
     public static class PuzzleDetailResponse {
         public final String puzzleId;
         public final String category;
+        public final boolean isHardBingo;
         public final int sourceGame;
         public final int turnNum;
         public final int tilesInBag;
@@ -384,13 +387,14 @@ public final class ApiDtos {
         public final ScoresDto scores;
         public final Map<String, Integer> unseenCounts;
 
-        public PuzzleDetailResponse(String puzzleId, String category, int sourceGame, int turnNum,
-                                    int tilesInBag, int botRackCount, String difficulty,
-                                    String objectiveTagline, String objectiveText,
+        public PuzzleDetailResponse(String puzzleId, String category, boolean isHardBingo,
+                                    int sourceGame, int turnNum, int tilesInBag, int botRackCount,
+                                    String difficulty, String objectiveTagline, String objectiveText,
                                     List<List<BoardCellDto>> board, List<RackTileDto> playerRack,
                                     ScoresDto scores, Map<String, Integer> unseenCounts) {
             this.puzzleId = puzzleId;
             this.category = category;
+            this.isHardBingo = isHardBingo;
             this.sourceGame = sourceGame;
             this.turnNum = turnNum;
             this.tilesInBag = tilesInBag;
@@ -417,12 +421,13 @@ public final class ApiDtos {
         public final String bestMoveSummary; // populated when solved
         public final Integer bestMoveScore;  // populated when solved
         public final List<GhostTileDto> bestMoveTiles; // populated when solved
+        public final List<String> hardTags; // populated when solved & isHardBingo
 
         public PuzzleAttemptResponse(String puzzleId, String verdict, boolean solved,
                                      String playerEquation, int playerScore, int tilesUsed,
                                      int scoreDelta, String feedback,
                                      String bestMoveSummary, Integer bestMoveScore,
-                                     List<GhostTileDto> bestMoveTiles) {
+                                     List<GhostTileDto> bestMoveTiles, List<String> hardTags) {
             this.puzzleId = puzzleId;
             this.verdict = verdict;
             this.solved = solved;
@@ -434,6 +439,7 @@ public final class ApiDtos {
             this.bestMoveSummary = bestMoveSummary;
             this.bestMoveScore = bestMoveScore;
             this.bestMoveTiles = bestMoveTiles;
+            this.hardTags = hardTags;
         }
     }
 
@@ -447,11 +453,12 @@ public final class ApiDtos {
         public final String bestMoveSummary; // populated for level 2
         public final Integer bestMoveScore;  // populated for level 2
         public final List<GhostTileDto> bestMoveTiles; // populated for level 2
+        public final List<String> hardTags; // populated for level 2 & isHardBingo
 
         public PuzzleHintResponse(String puzzleId, int level, String hintText,
                                   String direction, String anchorLine, int tilesUsed,
                                   String bestMoveSummary, Integer bestMoveScore,
-                                  List<GhostTileDto> bestMoveTiles) {
+                                  List<GhostTileDto> bestMoveTiles, List<String> hardTags) {
             this.puzzleId = puzzleId;
             this.level = level;
             this.hintText = hintText;
@@ -461,6 +468,7 @@ public final class ApiDtos {
             this.bestMoveSummary = bestMoveSummary;
             this.bestMoveScore = bestMoveScore;
             this.bestMoveTiles = bestMoveTiles;
+            this.hardTags = hardTags;
         }
     }
 }

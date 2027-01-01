@@ -41,6 +41,7 @@ public class PuzzleApiTest {
             testSolveHiddenBingoExact(client, baseUrl);
             testAntiTrapDetectsTrapMove(client, baseUrl);
             testSolveAntiTrapExact(client, baseUrl);
+            testHardBingoCurationAndTags(client, baseUrl);
 
             System.out.println("\nALL PUZZLE API TESTS PASSED!");
         } finally {
@@ -245,6 +246,75 @@ public class PuzzleApiTest {
         assertTrue(res.get("playerScore").asInt() == 18, "Expected playerScore=18, got " + res.get("playerScore").asInt());
         System.out.println("PASS Test 6: ANTI_TRAP PZ-00013 solved (" + res.get("playerEquation").asText()
                 + " +" + res.get("playerScore").asInt() + " pts) -> " + res.get("feedback").asText());
+    }
+
+    private static void testHardBingoCurationAndTags(HttpClient client, String baseUrl) throws Exception {
+        System.out.println("\n--- Test 7: HARD_BINGO Virtual Category, 0-Blank Subset & hardTags Reveal ---");
+        HttpResponse<String> countsResp = sendGet(client, baseUrl + "/api/puzzles/counts");
+        assertTrue(countsResp.statusCode() == 200, "Expected 200 from /api/puzzles/counts");
+        JsonNode counts = MAPPER.readTree(countsResp.body());
+        int hiddenCount = counts.get("HIDDEN_BINGO").asInt();
+        int hardCount = counts.get("HARD_BINGO").asInt();
+        assertTrue(hardCount > 0 && hardCount < hiddenCount,
+                "HARD_BINGO must be a non-empty strict subset of HIDDEN_BINGO (hard=" + hardCount + ", hidden=" + hiddenCount + ")");
+        assertTrue(hardCount >= 350 && hardCount <= 750,
+                "Expected HARD_BINGO count in elite 10-20% range (~350-750), got " + hardCount);
+
+        HttpResponse<String> hbResp = sendGet(client, baseUrl + "/api/puzzles?category=HARD_BINGO");
+        assertTrue(hbResp.statusCode() == 200, "Expected 200 from ?category=HARD_BINGO");
+        JsonNode hbArr = MAPPER.readTree(hbResp.body());
+        assertTrue(hbArr.size() == hardCount, "HARD_BINGO list size mismatch");
+        for (JsonNode item : hbArr) {
+            assertTrue("HIDDEN_BINGO".equals(item.get("category").asText()),
+                    "Every HARD_BINGO puzzle must have underlying category HIDDEN_BINGO");
+            assertTrue(item.get("isHardBingo").asBoolean(),
+                    "Every HARD_BINGO puzzle must have isHardBingo=true");
+            assertTrue(!item.has("hardTags"), "Summary list must not leak hardTags");
+        }
+
+        // Verify 0 blanks in rack and no spoiler hardTags on first 10 HARD_BINGO details
+        int checkCount = Math.min(10, hbArr.size());
+        for (int i = 0; i < checkCount; i++) {
+            String pid = hbArr.get(i).get("puzzleId").asText();
+            JsonNode detail = MAPPER.readTree(sendGet(client, baseUrl + "/api/puzzles/" + pid).body());
+            assertTrue(detail.get("isHardBingo").asBoolean(), pid + " detail must report isHardBingo=true");
+            assertTrue(!detail.has("hardTags"), pid + " detail must not leak hardTags prematurely");
+            for (JsonNode tile : detail.get("playerRack")) {
+                assertTrue(!tile.get("isBlank").asBoolean(),
+                        "HARD_BINGO puzzle " + pid + " must have 0 BLANK tiles in rack!");
+            }
+        }
+
+        // Verify PZ-00017 (HARD_BINGO) Level 1 hint hides hardTags, Level 2 reveals hardTags
+        JsonNode h1 = MAPPER.readTree(sendPost(client, baseUrl + "/api/puzzles/PZ-00017/hint", "{\"level\":1}").body());
+        assertTrue(h1.get("hardTags").isNull(), "Level 1 hint must not leak hardTags");
+        JsonNode h2 = MAPPER.readTree(sendPost(client, baseUrl + "/api/puzzles/PZ-00017/hint", "{\"level\":2}").body());
+        assertTrue(h2.get("hardTags").isArray() && h2.get("hardTags").size() >= 2,
+                "Level 2 hint for HARD_BINGO must include hardTags");
+
+        // Solve PZ-00017 exactly and verify hardTags returned on SOLVED
+        String solPayload = "{\"placements\":["
+                + "{\"row\":0,\"col\":5,\"rackIndex\":0},"
+                + "{\"row\":1,\"col\":5,\"rackIndex\":2},"
+                + "{\"row\":3,\"col\":5,\"rackIndex\":1},"
+                + "{\"row\":4,\"col\":5,\"rackIndex\":4},"
+                + "{\"row\":6,\"col\":5,\"rackIndex\":3},"
+                + "{\"row\":8,\"col\":5,\"rackIndex\":7,\"blankSymbol\":\"+\"},"
+                + "{\"row\":9,\"col\":5,\"rackIndex\":5},"
+                + "{\"row\":10,\"col\":5,\"rackIndex\":6}"
+                + "]}";
+        HttpResponse<String> solveResp = sendPost(client, baseUrl + "/api/puzzles/PZ-00017/attempt", solPayload);
+        assertTrue(solveResp.statusCode() == 200, "Expected 200 solving PZ-00017, got " + solveResp.statusCode());
+        JsonNode solved = MAPPER.readTree(solveResp.body());
+        assertTrue(solved.get("solved").asBoolean(), "Expected PZ-00017 SOLVED");
+        assertTrue(solved.get("playerScore").asInt() == 64, "Expected PZ-00017 score=64");
+        assertTrue(solved.get("hardTags").isArray() && solved.get("hardTags").size() >= 3,
+                "Solved HARD_BINGO must return hardTags, got " + solved.get("hardTags"));
+        assertTrue("No Blank".equals(solved.get("hardTags").get(0).asText()),
+                "First hardTag should be 'No Blank'");
+
+        System.out.printf("PASS Test 7: Curated %d HARD_BINGO puzzles (%.1f%% of %d HIDDEN_BINGO, 0 blanks) | PZ-00017 tags: %s%n",
+                hardCount, 100.0 * hardCount / hiddenCount, hiddenCount, solved.get("hardTags"));
     }
 
     private static HttpResponse<String> sendGet(HttpClient client, String url) throws Exception {

@@ -163,11 +163,13 @@ export interface MatchConfig {
 }
 
 export type PuzzleCategory = 'HIDDEN_BINGO' | 'TACTICAL_BEST' | 'DOUBLE_BLANK' | 'ANTI_TRAP';
+export type PuzzleFilterCategory = 'ALL' | PuzzleCategory | 'HARD_BINGO';
 export type PuzzleVerdict = 'SOLVED' | 'CLOSE' | 'WRONG' | 'TRAP';
 
 export interface PuzzleSummaryDto {
   puzzleId: string;
   category: PuzzleCategory;
+  isHardBingo: boolean;
   sourceGame: number;
   turnNum: number;
   tilesInBag: number;
@@ -180,6 +182,7 @@ export interface PuzzleSummaryDto {
 export interface PuzzleDetailResponse {
   puzzleId: string;
   category: PuzzleCategory;
+  isHardBingo: boolean;
   sourceGame: number;
   turnNum: number;
   tilesInBag: number;
@@ -205,6 +208,7 @@ export interface PuzzleAttemptResponse {
   bestMoveSummary: string | null;
   bestMoveScore: number | null;
   bestMoveTiles: GhostTileDto[] | null;
+  hardTags: string[] | null;
 }
 
 export interface PuzzleHintResponse {
@@ -217,4 +221,5 @@ export interface PuzzleHintResponse {
   bestMoveSummary: string | null;
   bestMoveScore: number | null;
   bestMoveTiles: GhostTileDto[] | null;
+  hardTags: string[] | null;
 }

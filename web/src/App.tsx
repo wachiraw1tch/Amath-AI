@@ -6,10 +6,14 @@ import { StartScreen } from './components/StartScreen';
 import type {
   GameStateResponse,
   MatchConfig,
-  PuzzleCategory,
+  PuzzleFilterCategory,
   PuzzleSummaryDto,
 } from './types/api';
-import { loadSolvedPuzzleIds, saveSolvedPuzzleIds } from './utils/puzzleProgress';
+import {
+  loadSolvedPuzzleIds,
+  matchesPuzzleCategory,
+  saveSolvedPuzzleIds,
+} from './utils/puzzleProgress';
 
 const DEFAULT_CONFIG: MatchConfig = {
   botProfile: 'TAIPAN',
@@ -29,7 +33,7 @@ export default function App() {
   const [puzzles, setPuzzles] = useState<PuzzleSummaryDto[]>([]);
   const [puzzlesLoading, setPuzzlesLoading] = useState(false);
   const [puzzleStartId, setPuzzleStartId] = useState<string | null>(null);
-  const [puzzleStartCategory, setPuzzleStartCategory] = useState<'ALL' | PuzzleCategory>('ALL');
+  const [puzzleStartCategory, setPuzzleStartCategory] = useState<PuzzleFilterCategory>('ALL');
   const [solvedIds, setSolvedIds] = useState<Set<string>>(() => new Set(loadSolvedPuzzleIds()));
 
   const loadPuzzles = useCallback(async () => {
@@ -79,9 +83,8 @@ export default function App() {
     }
   };
 
-  const openPuzzles = (category: 'ALL' | PuzzleCategory) => {
-    const pool =
-      category === 'ALL' ? puzzles : puzzles.filter((p) => p.category === category);
+  const openPuzzles = (category: PuzzleFilterCategory) => {
+    const pool = puzzles.filter((p) => matchesPuzzleCategory(p, category));
     if (pool.length === 0) return;
     const firstUnsolved = pool.find((p) => !solvedIds.has(p.puzzleId)) ?? pool[0];
     setPuzzleStartCategory(category);

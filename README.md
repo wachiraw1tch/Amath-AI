@@ -1,66 +1,188 @@
-# A-Math AI Studio (v1.0)
+# A-Math Studio (v2.0)
 
-An end-to-end **A-Math (mathematical crossword) game engine, heuristic AI bot, and real-time coaching studio** built with JavaFX and LightGBM. Designed as a competitive training platform inspired by Chess.com's Game Review, featuring live win-probability tracking, move grading, and statistical A/B testing.
+An end-to-end **A-Math (mathematical crossword) AI engine, real-time ML coaching studio, and tactical puzzle trainer** built with Java 24, Javalin 6, LightGBM, and React + TypeScript. Features three distinct AI opponents, live win-probability evaluation, 8,208 self-play tactical puzzles, and both a modern full-stack Web Studio and an offline JavaFX desktop client sharing the same core engine.
 
-![A-Math AI Studio](docs/studio-preview.png)
-
----
-
-## Key Features
-
-### 1. Game Engine & Competitive Bot (`HeuristicBot V1`)
-* **Full A-Math Ruleset:** Validates multi-directional equations, handles special tiles (`BLANK`, `+/-`, `x/÷`), calculates board multipliers (`2P`, `3P`, `2E`, `3E`, 4x double-`2E`), Bingo bonuses (`+40`), tile exchange rules, and official endgame rack penalties.
-* **Strategic 1-Ply Search:** Balances raw score against rack-leave synergy (operator/equals balance, duplicate penalties, blank conservation) and defensive board exposure (`3E`/`2E` adjacency penalties).
-* **Benchmark Performance:** Averages **~427.5 pts/game** and **~2.74 Bingos/game** at a 200ms time budget (1,500ms in live play).
-
-### 2. Machine Learning Win-Probability Engine (`WinProbEvaluator`)
-* **Self-Play Dataset:** Trained a **LightGBM** binary classifier on **5,000 bot self-play games** using **24 engineered features** covering game phase, score differential, first-player tempo (~53.4% baseline win rate), rack-leave composition, and exposed multiplier cells (`ROC-AUC: 0.8910`).
-* **Zero-Dependency Pure-Java Inference:** Directly parses `models/win_prob_lgbm.txt` (**293 decision trees**) in native Java without ONNX Runtime or Python bridge overhead, achieving **< 0.1 ms latency per evaluation**.
-
-### 3. Real-Time AI Coach (`MoveCoach`)
-* Evaluates every player turn (`PLAY`, `EXCHANGE`, `PASS`) asynchronously on a background thread against `HeuristicBot V1`.
-* Assigns 6-tier move grades (`BEST`, `EXCELLENT`, `GOOD`, `INACCURACY`, `MISTAKE`, `BLUNDER`), computes **Win% delta**, and provides actionable feedback across 4 strategic axes: missed Bingos/raw score, premature Blank usage, defensive `3E`/`2E` exposure, and exchange timing.
-* Includes an interactive **Show AI Best Move** ghost overlay directly on the 15×15 board.
-
-### 4. Dark Slate Studio UI (JavaFX)
-* **3-Zone Training Layout:**
-  * **Left:** Real-time **Pro Tile Tracker** counting unseen tiles (`Bag + Bot Rack`) grouped by single digits, double digits, and operators/specials.
-  * **Center:** Live **Vertical Eval Bar**, 15×15 board with coordinates, drag-and-drop rack, and ergonomic action dock.
-  * **Right:** Scoreboard, interactive **Chess.com-style Advantage Graph** (hoverable turn-by-turn Win% with color-coded grade markers), AI Coach panel, and move log.
+![Java 24](https://img.shields.io/badge/Java-24-ED8B00?logo=openjdk&logoColor=white)
+![Javalin 6](https://img.shields.io/badge/Javalin-6.6-009688)
+![LightGBM](https://img.shields.io/badge/LightGBM-Pure--Java%20Inference-1D6B45)
+![React 19](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white)
+![Vite 6](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)
+![Tailwind CSS 4](https://img.shields.io/badge/Tailwind%20CSS-4-06B6D4?logo=tailwindcss&logoColor=white)
 
 ---
 
-## Experimental Validation: Paired-Seed A/B Testing (`BotArena`)
+## Screenshots
 
-To test whether TreeSHAP feature importances from the LightGBM model could improve the bot's hand-crafted rack-leave heuristic, I built a multi-threaded **Paired-Seed A/B Testing Arena** (150 tile-bag seeds × 2 swapped sides = **300 games per run**) to eliminate first-mover bias.
+<!-- Drop your PNG screenshots into docs/ and update filenames if needed -->
 
-| Iteration | Changes Tested (vs. V1 Baseline) | V2 Avg Score | V1 Avg Score | Avg Spread | Paired t-stat | Outcome |
-| :--- | :--- | :---: | :---: | :---: | :---: | :--- |
-| **V2.0** | Full TreeSHAP-derived weights (7 parameters) | 420.25 | 428.20 | `-7.94 pts` | `-1.44` | V1 ahead (V2 over-penalized Blanks & hurt Bingo rate) |
-| **V2.1** | Ablation: V1 base + Endgame mode + Double-Blank + Mul/Div fix | 425.33 | 427.39 | `-2.06 pts` | `-0.67` | Statistically tied (fixed-value endgame penalty too harsh) |
-| **V2.2** | Proportional endgame dead-rack penalty + mild Mul/Div fix | 425.92 | 427.52 | `-1.60 pts` | `-0.54` | Statistically tied (`149 vs 151` wins) |
-
-**Key Takeaway:** Offline TreeSHAP weights suffered from **selection bias** in the self-play logs (V1 only kept suboptimal leaves when the rest of the rack was exceptionally strong). Controlled ablation confirmed that **V1 is already near the 1-ply heuristic ceiling**, so V1 was locked as the v1.0 production engine.
+| Start Screen & Engine Roster | Game Studio (Board, Eval Bar & Coach) | Puzzle Trainer (8,208 Positions) |
+| :---: | :---: | :---: |
+| ![Start Screen](docs/screenshot-start.png) | ![Game Studio](docs/screenshot-game-studio.png) | ![Puzzle Trainer](docs/screenshot-puzzle-trainer.png) |
 
 ---
 
-## Project Structure
+## Core Features
+
+### 1. Three Distinct AI Engines
+
+| Engine | Class | Accent | Playstyle & Search Architecture |
+| :--- | :--- | :---: | :--- |
+| **Abacus 1.0** | `HeuristicBot` | Slate (`#455A64`) | **Classic Fast** — 1-ply heuristic search balancing raw score, rack-leave synergy, and multiplier exposure (~15 ms/turn). Frozen V1 baseline. |
+| **Orca 1.0** | `OrcaBot` | Ocean Teal (`#00695C`) | **Defensive Control** — Anti-`3E`/`2E` board lockdown with score-lead scaling, downside-aware **2-Ply CVaR Monte Carlo** simming, and exact endgame solving. |
+| **Taipan 2.0** | `BotV2` | Crimson (`#C62828`) | **Balanced Pro** — `MoveGeneratorV2` + `MoveEvaluatorV2` (**LightGBM** 24-feature win-probability model) + selective **2-Ply CRN Monte Carlo** simming (Bayesian prior-anchored) + **Exact Alpha-Beta `EndgameSolver`** (`bag == 0`). |
+
+- **Zero-Dependency ML Inference (`WinProbEvaluator`):** Loads `models/win_prob_lgbm.txt` (293 decision trees trained on 5,000 self-play games, 24 features, ROC-AUC `0.8910`) directly in pure Java with `< 0.1 ms` per evaluation.
+- **Exact Endgame Solver (`EndgameSolver`):** Activates when `tilesInBag == 0` (perfect information: unseen tiles = exact opponent rack), running depth-limited Alpha-Beta minimax with rack-out bonuses and remaining-tile penalties within a strict `350–400 ms` budget.
+
+### 2. Live AI Coach & Match Telemetry
+- **Real-Time Win-Chance Eval Bar & Momentum Chart:** Tracks turn-by-turn player win probability across the match and renders a post-game **Match Momentum** sparkline with Peak Win Chance and dynamic Coach Takeaway.
+- **Turn-by-Turn Move Grading (`MoveCoach`):** Evaluates `PLAY`, `EXCHANGE`, and `PASS` moves asynchronously, assigning move verdicts (`BEST`, `EXCELLENT`, `GOOD`, `INACCURACY`, `MISTAKE`, `BLUNDER`), Win% delta, strategic reasons, and an interactive **Show Best Move on Board** ghost overlay.
+- **Live Engine Telemetry Strip:** Displays each bot's last search phase, rollout count, depth, and latency (e.g., `2-Ply CRN Sim • 14 rollouts • 184 ms` or `EndgameSolver • depth 6 • 112 ms`).
+
+### 3. A-Math Puzzle Trainer (`8,208` Self-Play Puzzles)
+Powered by [`data/puzzles.jsonl`](data/puzzles.jsonl) and served via `PuzzleService` with strict equation validation, win-probability / trap grading, 2-level hints, and `localStorage` progress & streak tracking:
+
+| Category | Count | Objective |
+| :--- | :---: | :--- |
+| **`HARD_BINGO`** *(curated elite)* | **492** | Toughest **13.0%** of `HIDDEN_BINGO` positions — strictly **0 `BLANK` tiles** in rack, multi-anchor/cross-equations, division/zero-cancellation, double `=`, or heavy tiles. Displays trait tags after solving. |
+| **`HIDDEN_BINGO`** | **3,773** | Use all 8 rack tiles in one legal equation to score the `+40` Bingo bonus. |
+| **`TACTICAL_BEST`** | **3,090** | Spot the highest-value multiplier (`3E`/`2E`) strike or board extension. |
+| **`ANTI_TRAP`** | **995** | Resist a tempting high-raw-score trap that surrenders dangerous multipliers or ruins rack equity. |
+| **`DOUBLE_BLANK`** | **350** | Combine two `BLANK` tiles simultaneously to construct a winning line. |
+
+- **2-Level Hint System:** Level 1 reveals direction, anchor row/column, tile count, and targeted multipliers without spoiling the equation; Level 2 toggles the full solution ghost overlay on the board.
+- **Puzzle Browser Drawer:** Filter by category (`ALL`, `HARD_BINGO`, `HIDDEN_BINGO`, `TACTICAL_BEST`, `DOUBLE_BLANK`, `ANTI_TRAP`), search by Puzzle ID, filter unsolved only, and jump to the next unsolved puzzle.
+
+### 4. Dual Interface (Web Studio + JavaFX Desktop)
+- **Modern Web Studio (`web/`):** Deep-green 15×15 board, left-panel **Pro Tile Tracker**, full-opacity Pointer-Event drag-and-drop, live drag-to-reorder & click-to-insert rack reordering (preserving exact server `rackIndex`), 2-step board draft tile selection (move, swap, or click rack to return), and `BlankPickerModal` for `BLANK`, `+/-`, and `x/÷`.
+- **Offline Desktop Client (`MainView`):** Preserved JavaFX 17 desktop application with New Game modal, per-bot accent themes, live telemetry strip, and post-game summary dialog.
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart LR
+    subgraph Core["Core A-Math Engine & AI (Java 24)"]
+        M["Model & Rules<br/>Board, Tile, EquationValidator, ScoreCalculator"]
+        AI["AI Roster & ML<br/>Abacus 1.0 • Orca 1.0 • Taipan 2.0<br/>WinProbEvaluator (LightGBM) • EndgameSolver • MoveCoach"]
+        M --> AI
+    end
+
+    subgraph API["Embedded REST API (Javalin 6 • :8080)"]
+        GSM["GameSessionManager<br/>(Thread-safe UUID sessions)"]
+        PS["PuzzleService<br/>(8,208 JSONL puzzles + Hard Bingo classifier)"]
+    end
+
+    subgraph Clients["Clients"]
+        WEB["React + TypeScript Web Studio<br/>(Vite • :5173)"]
+        FX["Offline JavaFX Desktop App<br/>(MainView)"]
+    end
+
+    AI --> GSM
+    AI --> PS
+    M --> PS
+    GSM --> WEB
+    PS --> WEB
+    AI --> FX
+```
+
+### Directory Structure
 
 ```text
 Amath-AI/
+├── build.gradle                         # JDK 24, Javalin 6.6, Jackson, JavaFX 17, runApi task
+├── data/
+│   └── puzzles.jsonl                    # 8,208 self-play puzzles (4 categories + 492 HARD_BINGO)
 ├── models/
-│   └── win_prob_lgbm.txt          # Trained LightGBM model (293 trees)
+│   ├── win_prob_lgbm.txt                # LightGBM win-probability model (293 trees, 24 features)
+│   └── future_spread_lgbm.txt           # Auxiliary spread model
 ├── src/main/java/com/wachirawit/amath/
-│   ├── model/                     # Board, Tile, TilePool, Player, CellType
-│   ├── engine/                    # EquationValidator, ScoreCalculator
-│   ├── ai/
-│   │   ├── BaseBot.java
-│   │   ├── HeuristicBot.java      # Core 1-ply search & rack-leave heuristic
-│   │   ├── WinProbEvaluator.java  # Pure-Java LightGBM inference engine
-│   │   ├── MoveCoach.java         # Turn grading, Win% delta & strategic feedback
-│   │   └── BotArena.java          # Multi-threaded Paired-Seed A/B test harness
-│   └── ui/
-│       ├── GameController.java    # Game state, snapshots, eval history & tile tracker
-│       └── MainView.java          # JavaFX Dark Slate Studio UI
-└── build.gradle 
+│   ├── model/                           # Board, Tile, TilePool, Player, Move, CellType
+│   ├── engine/                          # EquationValidator, ScoreCalculator, BoardScanner
+│   ├── ai/                              # HeuristicBot, OrcaBot, BotV2, MoveGeneratorV2,
+│   │                                    # MoveEvaluatorV2, MonteCarloSimmer, EndgameSolver,
+│   │                                    # MoveCoach, WinProbEvaluator, FeatureExtractor, BotArena
+│   ├── api/                             # ApiServer, ApiDtos, GameSessionManager, PuzzleService,
+│   │                                    # ApiServerTest, PuzzleApiTest
+│   └── ui/                              # GameController, MainView, NewGameDialog, GameOverDialog
+└── web/
+    ├── package.json                     # React 19, TypeScript 5.7, Vite 6, Tailwind CSS 4
+    └── src/
+        ├── api/client.ts                # Typed REST client (Games + Puzzles)
+        ├── types/api.ts                 # Shared DTO TypeScript interfaces
+        ├── utils/puzzleProgress.ts      # localStorage progress/streak & category metadata
+        └── components/                  # StartScreen, GameStudio, PuzzleTrainer,
+                                         # InteractiveBoardRack, PuzzleBrowserDrawer,
+                                         # TileTracker, EvalBar, WinChanceChart,
+                                         # BlankPickerModal, GameOverModal
 ```
+
+---
+
+## Quick Start (Local Development)
+
+### Prerequisites
+- **JDK 24+** (`JAVA_HOME` pointing to JDK 24)
+- **Node.js 18+** and `npm`
+
+### 1. Full-Stack Web Mode (Recommended)
+
+**Terminal 1 — Start the Javalin REST API Server (`http://localhost:8080`):**
+```powershell
+.\gradlew.bat runApi
+```
+*(Optional: set `PORT` environment variable to change the port.)*
+
+**Terminal 2 — Start the React Web Studio (`http://localhost:5173`):**
+```powershell
+cd web
+npm install
+npm run dev
+```
+Open **`http://localhost:5173`** in your browser.
+
+### 2. Offline JavaFX Desktop Mode
+```powershell
+.\gradlew.bat run
+```
+
+### 3. Build & Automated Tests
+
+**Compile & run Gradle tests:**
+```powershell
+.\gradlew.bat compileJava test
+```
+
+**Run the embedded API & AI test suites on JDK 24** (after `compileJava`, with runtime classpath):
+- `com.wachirawit.amath.api.ApiServerTest` — Health, bot roster, CORS, game lifecycle, invalid play (`400`), Coach + Orca reply, exchange.
+- `com.wachirawit.amath.api.PuzzleApiTest` — `data/puzzles.jsonl` load (`8,208` puzzles, `492` `HARD_BINGO`), category filtering, spoiler checks, Level 1/2 hints, `SOLVED`/`WRONG`/`TRAP` grading.
+- `com.wachirawit.amath.ai.MoveGeneratorV2Test` / `EndgameSolverTest` / `MonteCarloSimmerTest` / `OrcaBotTest` — Engine unit & latency tests.
+
+**Type-check & build the Web Frontend:**
+```powershell
+cd web
+npm run build
+```
+
+---
+
+## REST API Reference
+
+Base URL: `http://localhost:8080` (CORS enabled for `http://localhost:5173` and `http://localhost:3000`).
+
+| Method | Endpoint | Description |
+| :---: | :--- | :--- |
+| `GET` | `/api/health` | Server health check & active engine list (`Abacus 1.0`, `Orca 1.0`, `Taipan 2.0`). |
+| `GET` | `/api/bots` | Metadata cards for the 3 selectable AI engines (name, badge, accent color, difficulty). |
+| `POST` | `/api/games` | Create a new game session (`botProfile`, `firstMover`, `coachEnabled`); executes bot opening turn if `BOT` moves first. |
+| `GET` | `/api/games/{id}` | Fetch complete stateless `GameStateResponse` (board, rack, scores, unseen counts, eval history, coach report, telemetry). |
+| `POST` | `/api/games/{id}/play` | Submit player placements (`[{ row, col, rackIndex, blankSymbol? }]`). Validates rules (`400` on invalid), runs Coach, and executes bot reply. |
+| `POST` | `/api/games/{id}/exchange` | Exchange selected tiles (`{ rackIndices: [...] }`), run Coach, and execute bot reply. |
+| `POST` | `/api/games/{id}/pass` | Pass the turn, run Coach, and execute bot reply. |
+| `GET` | `/api/puzzles` | List puzzle summaries. Supports `?category=HARD_BINGO\|HIDDEN_BINGO\|TACTICAL_BEST\|DOUBLE_BLANK\|ANTI_TRAP`, `?search=`, `?offset=`, `?limit=`. |
+| `GET` | `/api/puzzles/counts` | Return exact puzzle counts per category (including `ALL` and curated `HARD_BINGO`). |
+| `GET` | `/api/puzzles/{id}` | Fetch playable puzzle board, rack, scores, objective, and `unseenCounts` without leaking the solution or `hardTags`. |
+| `POST` | `/api/puzzles/{id}/attempt` | Validate & grade a puzzle attempt (`SOLVED`, `CLOSE`, `WRONG`, or `TRAP`); reveals reference solution & `hardTags` only when solved. |
+| `POST` | `/api/puzzles/{id}/hint` | Request a hint (`{ level: 1 }` for tactical direction/anchor/tile count; `{ level: 2 }` for full solution overlay & `hardTags`). |

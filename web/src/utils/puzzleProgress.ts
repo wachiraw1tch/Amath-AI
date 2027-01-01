@@ -1,4 +1,4 @@
-import type { PuzzleCategory } from '../types/api';
+import type { PuzzleCategory, PuzzleFilterCategory, PuzzleSummaryDto } from '../types/api';
 
 const SOLVED_KEY = 'amath_solved_puzzles_v1';
 const STREAK_KEY = 'amath_puzzle_streak_v1';
@@ -51,13 +51,22 @@ export function savePuzzleStreak(streak: PuzzleStreakState): void {
 }
 
 export interface CategoryMeta {
-  id: PuzzleCategory;
+  id: PuzzleCategory | 'HARD_BINGO';
   label: string;
   shortLabel: string;
   accent: string;
   softBg: string;
   border: string;
 }
+
+export const HARD_BINGO_META: CategoryMeta = {
+  id: 'HARD_BINGO',
+  label: 'Hard Bingo',
+  shortLabel: 'HARD BINGO',
+  accent: '#9F1239',
+  softBg: '#FFF1F2',
+  border: '#F59E0B',
+};
 
 export const PUZZLE_CATEGORY_META: Record<PuzzleCategory, CategoryMeta> = {
   HIDDEN_BINGO: {
@@ -100,3 +109,18 @@ export const ALL_PUZZLE_CATEGORIES: PuzzleCategory[] = [
   'DOUBLE_BLANK',
   'ANTI_TRAP',
 ];
+
+export function matchesPuzzleCategory(
+  puzzle: PuzzleSummaryDto,
+  filter: PuzzleFilterCategory
+): boolean {
+  if (filter === 'ALL') return true;
+  if (filter === 'HARD_BINGO') return puzzle.isHardBingo;
+  return puzzle.category === filter;
+}
+
+export function getFilterLabel(filter: PuzzleFilterCategory): string {
+  if (filter === 'ALL') return 'All Categories';
+  if (filter === 'HARD_BINGO') return HARD_BINGO_META.label;
+  return PUZZLE_CATEGORY_META[filter].label;
+}
