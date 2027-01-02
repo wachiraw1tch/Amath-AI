@@ -12,6 +12,10 @@ An end-to-end **A-Math (mathematical crossword) AI engine, real-time ML coaching
 ![Tailwind CSS 4](https://img.shields.io/badge/Tailwind%20CSS-4-06B6D4?logo=tailwindcss&logoColor=white)
 
 ---
+## Live Demo
+**Play online:** [amath-ai.vercel.app](https://amath-ai.vercel.app/)
+> *Note: The Java 24 + LightGBM backend is hosted on Render's free tier — the first request after inactivity may take ~30–50 seconds to wake up.*
+
 
 ## Screenshots
 
@@ -240,3 +244,10 @@ Base URL: `http://localhost:8080` (CORS enabled for `http://localhost:5173` and 
 | `GET` | `/api/puzzles/{id}` | Fetch playable puzzle board, rack, scores, objective, and `unseenCounts` without leaking the solution or `hardTags`. |
 | `POST` | `/api/puzzles/{id}/attempt` | Validate & grade a puzzle attempt (`SOLVED`, `CLOSE`, `WRONG`, or `TRAP`); reveals reference solution & `hardTags` only when solved. |
 | `POST` | `/api/puzzles/{id}/hint` | Request a hint (`{ level: 1 }` for tactical direction/anchor/tile count; `{ level: 2 }` for full solution overlay & `hardTags`). |
+
+---
+
+## License
+
+Copyright © 2026 Wachirawit Pattha. All rights reserved.  
+This repository is publicly available for viewing and portfolio evaluation purposes only. See [`LICENSE`](LICENSE) for details.
