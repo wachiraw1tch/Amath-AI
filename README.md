@@ -2,6 +2,7 @@
 
 An end-to-end **A-Math (mathematical crossword) AI engine, real-time ML coaching studio, and tactical puzzle trainer** built with Java 24, Javalin 6, LightGBM, and React + TypeScript. Features three distinct AI opponents, live win-probability evaluation, 8,208 self-play tactical puzzles, and both a modern full-stack Web Studio and an offline JavaFX desktop client sharing the same core engine.
 
+![CI](https://github.com/wachiraw1tch/Amath-AI/actions/workflows/ci.yml/badge.svg)
 ![Java 24](https://img.shields.io/badge/Java-24-ED8B00?logo=openjdk&logoColor=white)
 ![Javalin 6](https://img.shields.io/badge/Javalin-6.6-009688)
 ![LightGBM](https://img.shields.io/badge/LightGBM-Pure--Java%20Inference-1D6B45)
@@ -35,17 +36,17 @@ An end-to-end **A-Math (mathematical crossword) AI engine, real-time ML coaching
 | :--- | :--- | :---: | :--- |
 | **Abacus 1.0** | `HeuristicBot` | Slate (`#455A64`) | **Classic Fast** — 1-ply heuristic search balancing raw score, rack-leave synergy, and multiplier exposure (~15 ms/turn). Frozen V1 baseline. |
 | **Orca 1.0** | `OrcaBot` | Ocean Teal (`#00695C`) | **Defensive Control** — Anti-`3E`/`2E` board lockdown with score-lead scaling, downside-aware **2-Ply CVaR Monte Carlo** simming, and exact endgame solving. |
-| **Taipan 2.0** | `BotV2` | Crimson (`#C62828`) | **Balanced Pro** — `MoveGeneratorV2` + `MoveEvaluatorV2` (**LightGBM** 24-feature win-probability model + low-score `3E`/`2E` & `=` blunder guards) + **48-rollout CRN 3-Ply Monte Carlo Sim** + **Exact Alpha-Beta `EndgameSolver`** (`bag == 0`). |
+| **Taipan 2.0** | `BotV2` | Crimson (`#C62828`) | **Balanced Pro** — `MoveGeneratorV2` + `MoveEvaluatorV2` (**LightGBM** 36-feature win-probability model + low-score `3E`/`2E` & `=` blunder guards) + **48-rollout CRN 3-Ply Monte Carlo Sim** + **Exact Alpha-Beta `EndgameSolver`** (`bag == 0`). |
 
-- **Zero-Dependency ML Inference (`WinProbEvaluator`):** Loads `models/win_prob_lgbm.txt` (293 decision trees trained on 5,000 self-play games, 24 features, ROC-AUC `0.8910`) directly in pure Java with `< 0.1 ms` per evaluation.
+- **Zero-Dependency ML Inference (`WinProbEvaluator`):** Loads `models/win_prob_lgbm.txt` (**544 decision trees** trained on **5,497 V2 self-play games / 147,702 turns**, **36 domain features**, 5-fold `GroupKFold` OOF ROC-AUC **`0.9202`**) directly in pure Java at **`0.029 ms` (`< 0.1 ms`)** per evaluation, verified to `< 1e-15` Python-to-Java parity.
 - **Exact Endgame Solver (`EndgameSolver`):** Activates when `tilesInBag == 0` (perfect information: unseen tiles = exact opponent rack), running depth-limited Alpha-Beta minimax with rack-out bonuses and remaining-tile penalties within a strict `350–400 ms` budget.
 
 #### Paired-Seed Arena Benchmarks (`BotArena` — 100 Paired Seeds / 200 Games per Matchup)
 
 | Matchup (Side A vs Side B) | W / L / D | Win Rate | Avg For / Against | Avg Spread | Paired t-stat | Avg Think (A / B) | Avg Rollouts |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Taipan 2.0 vs Abacus 1.0** | **129 / 71 / 0** | **64.50%** | 448.5 / 394.2 | **+54.21 pts** | **`+6.08`** | 41.1 / 14.2 ms | 48.0 |
-| **Taipan 2.0 vs Orca 1.0** | **107 / 93 / 0** | **53.50%** | 421.6 / 403.9 | **+17.65 pts** | **`+2.34`** | 38.8 / 25.6 ms | 48.0 |
+| **Taipan 2.0 vs Abacus 1.0** | **124 / 74 / 0** | **62.63%** | 441.9 / 410.3 | **+31.62 pts** | **`+4.15`** | 67.1 / 21.4 ms | 48.0 |
+| **Taipan 2.0 vs Orca 1.0** | **102 / 98 / 0** | **51.00%** | 425.5 / 407.7 | **+17.75 pts** | **`+2.24`** | 53.3 / 37.4 ms | 48.0 |
 
 ### 2. Live AI Coach & Match Telemetry
 - **Real-Time Win-Chance Eval Bar & Momentum Chart:** Tracks turn-by-turn player win probability across the match and renders a post-game **Match Momentum** sparkline with Peak Win Chance and dynamic Coach Takeaway.
@@ -69,6 +70,41 @@ Powered by [`data/puzzles.jsonl`](data/puzzles.jsonl) and served via `PuzzleServ
 ### 4. Dual Interface (Web Studio + JavaFX Desktop)
 - **Modern Web Studio (`web/`):** Deep-green 15×15 board, left-panel **Pro Tile Tracker**, full-opacity Pointer-Event drag-and-drop, live drag-to-reorder & click-to-insert rack reordering (preserving exact server `rackIndex`), 2-step board draft tile selection (move, swap, or click rack to return), and `BlankPickerModal` for `BLANK`, `+/-`, and `x/÷`.
 - **Offline Desktop Client (`MainView`):** Preserved JavaFX 17 desktop application with New Game modal, per-bot accent themes, live telemetry strip, and post-game summary dialog.
+
+---
+
+## Win-Probability Model vs. Baseline
+
+To verify that domain-specific A-Math features genuinely improve win-probability calibration beyond raw scoreboard state, [`train_amath_ml.py`](train_amath_ml.py) evaluates our **36-feature LightGBM (`WinProbEvaluator`)** against a **2-feature Logistic Regression baseline** (`StandardScaler + LogisticRegression` trained strictly on `score_diff` and `tiles_in_bag`) using **5-fold `GroupKFold` grouped by `game_id`** across **5,497 V2 self-play games (`147,305` decisive turns)** with zero game leakage.
+
+### 4-Phase Out-of-Fold Benchmark (`GroupKFold`, 5 Folds by `game_id`)
+
+| Game Phase | Turns (`N`) | Baseline LR ROC-AUC | LightGBM (36f) ROC-AUC | `Δ ROC-AUC` | Baseline LR LogLoss | LightGBM (36f) LogLoss | `Δ LogLoss` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Overall** | `147,305` | `0.8958` | **`0.9202`** | **`+0.0244`** | `0.4051` | **`0.3412`** | **`-0.0639`** (`-15.8%`) |
+| **Early Game (`tiles_in_bag >= 50`)** | `41,599` | `0.6825` | **`0.6966`** | **`+0.0141`** | `0.6649` | **`0.6267`** | **`-0.0382`** |
+| **Mid Game (`15 <= tiles_in_bag < 50`)** | `36,772` | `0.8607` | **`0.8641`** | **`+0.0034`** | `0.4741` | **`0.4565`** | **`-0.0176`** |
+| **Late Game (`tiles_in_bag < 15`)** | `68,934` | `0.9836` | **`0.9930`** | **`+0.0094`** | `0.2115` | **`0.1075`** | **`-0.1040`** |
+
+- **Contested Early-Game Decision Lift (Held-Out 20% Games):** In close early positions where `score_diff` alone approaches a coin flip (`tiles_in_bag >= 50`, `|score_diff| <= 30`, `N = 4,240`), domain rack, lane, and unseen-tile features lift ROC-AUC by **`+0.0571`** (`0.5273 -> 0.5844`, LogLoss `0.7002 -> 0.6782`), and on early `EXCHANGE` decisions (`N = 2,890`) lift ROC-AUC by **`+0.0605`** (`0.5833 -> 0.6438`, LogLoss `0.6927 -> 0.6512`).
+- **Pure-Java Runtime Parity:** `WinProbEvaluatorParityTest` verifies exact index-by-index schema parity (`36` features), `< 1e-15` max prediction drift (`4.44e-16`) against Python LightGBM across 36 stratified Early/Mid/Late validation vectors, and **`0.029 ms/eval`** pure-Java inference latency (`544` trees, 20,000 runs).
+
+### Top Feature Importances (Exported `models/win_prob_lgbm.txt`)
+
+| Rank | Feature | Category | Win-Prob Gain % | Splits | Early/Mid Mean \|SHAP\| (Log-Odds) |
+| :---: | :--- | :--- | :---: | :---: | :---: |
+| 1 | `score_diff_scaled` | Score × Phase (`score_diff / (bag + 10)`) | `63.87%` | `1,755` | `0.8205` |
+| 2 | `score_diff` | Scoreboard | `23.55%` | `1,575` | `0.5474` |
+| 3 | `occupied_cells` | Board Progression | `3.12%` | `1,077` | `0.0953` |
+| 4 | `tiles_in_bag` | Game Phase | `1.71%` | `770` | `0.0329` |
+| 5 | `unseen_equals_ratio` | Unseen Tile Conservation (`=` left) | `0.95%` | `1,052` | `0.1030` |
+| 6 | `rack_leave_equity` | Tuned Heuristic Leave Valuation | `0.76%` | `944` | `0.0618` |
+| 7 | `expected_post_draw_equity` | Post-Draw Expected Rack Power | `0.76%` | `996` | `0.0576` |
+| 8 | `raw_score` | Turn Scoring | `0.54%` | `668` | — |
+| 9 | `tiles_used` | Turn Turnover / Tempo | `0.52%` | `445` | `0.0374` |
+| 10 | `net_key_tile_advantage` | Expected `BLANK`/`=` Edge vs. Opponent | `0.51%` | `822` | — |
+| 11 | `opp_lane_threat` | Reachable `3E`/`2E` Lanes × Unseen Power | `0.43%` | `873` | `0.0319` |
+| 12 | `unseen_blanks_ratio` | Unseen Tile Conservation (`BLK` left) | `0.38%` | `696` | — |
 
 ---
 
@@ -108,17 +144,23 @@ Amath-AI/
 ├── data/
 │   └── puzzles.jsonl                    # 8,208 self-play puzzles (4 categories + 492 HARD_BINGO)
 ├── models/
-│   ├── win_prob_lgbm.txt                # LightGBM win-probability model (293 trees, 24 features)
-│   └── future_spread_lgbm.txt           # Auxiliary spread model
-├── src/main/java/com/wachirawit/amath/
-│   ├── model/                           # Board, Tile, TilePool, Player, Move, CellType
-│   ├── engine/                          # EquationValidator, ScoreCalculator, BoardScanner
-│   ├── ai/                              # HeuristicBot, OrcaBot, BotV2, MoveGeneratorV2,
-│   │                                    # MoveEvaluatorV2, MonteCarloSimmer, EndgameSolver,
-│   │                                    # MoveCoach, WinProbEvaluator, FeatureExtractor, BotArena
-│   ├── api/                             # ApiServer, ApiDtos, GameSessionManager, PuzzleService,
-│   │                                    # ApiServerTest, PuzzleApiTest
-│   └── ui/                              # GameController, MainView, NewGameDialog, GameOverDialog
+│   ├── win_prob_lgbm.txt                # LightGBM win-probability model (544 trees, 36 features)
+│   └── future_spread_lgbm.txt           # Auxiliary spread regressor (161 trees, 36 features)
+├── train_amath_ml.py                    # 5-fold GroupKFold baseline benchmark, tuning & model export
+├── analyze_amath_ml.py                  # Phase-bucket evaluation & TreeSHAP feature diagnostics
+├── src/
+│   ├── main/java/com/wachirawit/amath/
+│   │   ├── model/                       # Board, Tile, TilePool, Player, Move, CellType
+│   │   ├── engine/                      # EquationValidator, ScoreCalculator, BoardScanner
+│   │   ├── ai/                          # HeuristicBot, OrcaBot, BotV2, MoveGeneratorV2,
+│   │   │                                # MoveEvaluatorV2, MonteCarloSimmer, EndgameSolver,
+│   │   │                                # MoveCoach, WinProbEvaluator, FeatureExtractor,
+│   │   │                                # SelfPlayRunner, BotArena
+│   │   ├── api/                         # ApiServer, ApiDtos, GameSessionManager, PuzzleService
+│   │   └── ui/                          # GameController, MainView, NewGameDialog, GameOverDialog
+│   └── test/
+│       ├── java/com/wachirawit/amath/   # 7 JUnit 5 suites (41 tests: AI, Parity, API & Puzzles)
+│       └── resources/                   # win_prob_parity_vectors.csv (Python<->Java parity checks)
 └── web/
     ├── package.json                     # React 19, TypeScript 5.7, Vite 6, Tailwind CSS 4
     └── src/
@@ -162,15 +204,15 @@ Open **`http://localhost:5173`** in your browser.
 
 ### 3. Build & Automated Tests
 
-**Compile & run Gradle tests:**
+**Run all 7 JUnit 5 test suites (`41` tests) on JDK 24:**
 ```powershell
-.\gradlew.bat compileJava test
+.\gradlew.bat test --info
 ```
-
-**Run the embedded API & AI test suites on JDK 24** (after `compileJava`, with runtime classpath):
-- `com.wachirawit.amath.api.ApiServerTest` — Health, bot roster, CORS, game lifecycle, invalid play (`400`), Coach + Orca reply, exchange.
-- `com.wachirawit.amath.api.PuzzleApiTest` — `data/puzzles.jsonl` load (`8,208` puzzles, `492` `HARD_BINGO`), category filtering, spoiler checks, Level 1/2 hints, `SOLVED`/`WRONG`/`TRAP` grading.
-- `com.wachirawit.amath.ai.MoveGeneratorV2Test` / `EndgameSolverTest` / `MonteCarloSimmerTest` / `OrcaBotTest` — Engine unit & latency tests.
+Covers:
+- `WinProbEvaluatorParityTest` — 36-feature schema parity, Python-to-Java `< 1e-15` prediction parity, early-game domain sanity, and `< 0.1 ms` pure-Java inference latency.
+- `MoveGeneratorV2Test`, `EndgameSolverTest`, `MonteCarloSimmerTest`, `OrcaBotTest` — Engine regression, immutability, tactical behavior, and latency tests.
+- `ApiServerTest` — Health, bot roster, `ALLOWED_ORIGINS` CORS, session TTL/LRU eviction, game lifecycle, invalid play (`400`), Coach + Orca reply, and exchange.
+- `PuzzleApiTest` — `data/puzzles.jsonl` load (`8,208` puzzles, `492` `HARD_BINGO`), category filtering, spoiler checks, Level 1/2 hints, and `SOLVED`/`WRONG`/`TRAP` grading.
 
 **Type-check & build the Web Frontend:**
 ```powershell

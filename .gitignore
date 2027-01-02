@@ -57,3 +57,5 @@ build/
 # OS
 .DS_Store
 Thumbs.db
+
+data/selfplay_dataset.csv

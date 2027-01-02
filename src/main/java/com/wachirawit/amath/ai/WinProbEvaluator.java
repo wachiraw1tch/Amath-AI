@@ -1,24 +1,23 @@
 package com.wachirawit.amath.ai;
 
+import com.wachirawit.amath.model.Board;
+import com.wachirawit.amath.model.Tile;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
  * Pure-Java LightGBM Binary Classifier Inference Engine.
- * โหลด models/win_prob_lgbm.txt โดยตรง (ไม่ต้องพึ่ง ONNX Runtime) ความเร็ว < 0.1 ms/call
+ * Loads models/win_prob_lgbm.txt directly with zero external ML runtime dependencies (< 0.1 ms/call).
  *
- * ลำดับ features 24 ตัว (ต้องตรงกับ FEATURE_COLS ใน train_amath_ml.py):
- *  0: is_first_player   1: turn_num          2: tiles_in_bag      3: score_diff
- *  4: action_type       5: raw_score         6: tiles_used        7: is_bingo
- *  8: used_blanks       9: leave_count      10: leave_blanks     11: leave_eq
- * 12: leave_add_sub    13: leave_mul_div    14: leave_nums       15: leave_heavy
- * 16: leave_zeros      17: leave_dups       18: leave_score_sum  19: occupied_cells
- * 20: open_3e_adj      21: open_2e_adj      22: exposed_3e       23: exposed_2e
+ * Expects the 36-feature vector defined by FeatureExtractor.FEATURE_NAMES (1-to-1 with train_amath_ml.py).
  */
 public class WinProbEvaluator {
 
@@ -46,6 +45,8 @@ public class WinProbEvaluator {
     }
 
     private final List<Tree> trees = new ArrayList<>();
+    private int expectedFeatureCount = FeatureExtractor.NUM_FEATURES;
+    private List<String> featureNames = Collections.emptyList();
 
     public WinProbEvaluator(Path modelPath) throws IOException {
         loadModel(modelPath);
@@ -67,6 +68,7 @@ public class WinProbEvaluator {
 
     private void loadModel(Path path) throws IOException {
         Tree current = null;
+        int maxFeatureIdx = -1;
         try (BufferedReader br = Files.newBufferedReader(path)) {
             String line;
             while ((line = br.readLine()) != null) {
@@ -75,6 +77,17 @@ public class WinProbEvaluator {
 
                 if (line.equals("end of trees") || line.startsWith("feature_importances:")) {
                     break;
+                }
+                if (current == null && line.startsWith("max_feature_idx=")) {
+                    maxFeatureIdx = Integer.parseInt(line.substring("max_feature_idx=".length()).trim());
+                    continue;
+                }
+                if (current == null && line.startsWith("feature_names=")) {
+                    String rawNames = line.substring("feature_names=".length()).trim();
+                    if (!rawNames.isEmpty()) {
+                        this.featureNames = Collections.unmodifiableList(Arrays.asList(rawNames.split("\\s+")));
+                    }
+                    continue;
                 }
                 if (line.startsWith("Tree=")) {
                     if (current != null) trees.add(current);
@@ -97,19 +110,41 @@ public class WinProbEvaluator {
             }
             if (current != null) trees.add(current);
         }
+
+        if (maxFeatureIdx >= 0) {
+            this.expectedFeatureCount = maxFeatureIdx + 1;
+        } else if (!this.featureNames.isEmpty()) {
+            this.expectedFeatureCount = this.featureNames.size();
+        } else {
+            this.expectedFeatureCount = FeatureExtractor.NUM_FEATURES;
+        }
     }
 
-    /** คืนค่าโอกาสชนะของฝั่งที่เพิ่งเดิน (0.0 - 1.0) */
+    /** Returns the win probability of the side that just moved (0.0 - 1.0). */
     public double predictWinProb(double[] features) {
+        if (features == null || features.length < expectedFeatureCount) {
+            int actual = (features == null) ? 0 : features.length;
+            throw new IllegalArgumentException(
+                    "Feature vector length mismatch: expected at least " + expectedFeatureCount + ", got " + actual
+            );
+        }
         double rawSum = 0.0;
-        for (Tree t : trees) {
-            rawSum += t.predict(features);
+        for (int i = 0, n = trees.size(); i < n; i++) {
+            rawSum += trees.get(i).predict(features);
         }
         return 1.0 / (1.0 + Math.exp(-rawSum));
     }
 
     public int getTreeCount() {
         return trees.size();
+    }
+
+    public int getExpectedFeatureCount() {
+        return expectedFeatureCount;
+    }
+
+    public List<String> getFeatureNames() {
+        return featureNames;
     }
 
     private static int[] parseIntArray(String s) {
@@ -130,21 +165,53 @@ public class WinProbEvaluator {
         return arr;
     }
 
-    // ทดสอบโหลดโมเดลและลองทาย 3 สถานการณ์จำลอง
     public static void main(String[] args) {
         WinProbEvaluator eval = loadDefault();
         if (eval == null) return;
-        System.out.println("Loaded LightGBM model successfully! Trees = " + eval.getTreeCount());
+        System.out.printf("Loaded LightGBM model successfully! Trees=%d, ExpectedFeatures=%d%n",
+                eval.getTreeCount(), eval.getExpectedFeatureCount());
 
-        // เคส 1: ตาเปิดเกม เสมอกัน 0-0 (ฝั่งเริ่มก่อน)
-        double[] opening = {1, 1, 84, 0, 1, 0, 4, 0, 0, 4, 0, 1, 0, 0, 3, 0, 0, 0, 7, 0, 0, 0, 0, 0};
-        // เคส 2: กดบิงโกเปิดเกมนำ +139 แต้ม
-        double[] bingoLead = {0, 6, 76, 139, 2, 139, 8, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0, 0, 0, 0};
-        // เคส 3: ตามหลัง -103 แต้มกลางเกม
-        double[] behind = {1, 7, 69, -103, 2, 36, 7, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 15, 0, 1, 0, 1};
+        Board emptyBoard = new Board();
+        List<Tile> strongLeave = Arrays.asList(
+                new Tile(Tile.Type.BLANK, "", 0),
+                new Tile(Tile.Type.EQUALS, "=", 1),
+                new Tile(Tile.Type.OPERATOR, "+/-", 1),
+                new Tile(Tile.Type.NUMBER, "2", 1)
+        );
+        List<Tile> heavyLeave = Arrays.asList(
+                new Tile(Tile.Type.NUMBER, "19", 7),
+                new Tile(Tile.Type.NUMBER, "17", 6),
+                new Tile(Tile.Type.NUMBER, "13", 6),
+                new Tile(Tile.Type.NUMBER, "11", 4)
+        );
 
-        System.out.printf("Opening 0-0 (P1)   : %.1f%%%n", eval.predictWinProb(opening) * 100);
-        System.out.printf("Bingo Lead (+139)  : %.1f%%%n", eval.predictWinProb(bingoLead) * 100);
-        System.out.printf("Behind (-103)      : %.1f%%%n", eval.predictWinProb(behind) * 100);
+        double[] openingStrong = FeatureExtractor.buildFeatures(
+                true, 1, 84, 0, MoveCandidate.ACTION_EXCHANGE, 0, 4,
+                Collections.emptyList(), strongLeave, emptyBoard
+        );
+        double[] openingHeavy = FeatureExtractor.buildFeatures(
+                true, 1, 84, 0, MoveCandidate.ACTION_EXCHANGE, 0, 4,
+                Collections.emptyList(), heavyLeave, emptyBoard
+        );
+        double[] bingoLead = FeatureExtractor.buildFeatures(
+                false, 6, 76, 139, MoveCandidate.ACTION_PLAY, 139, 8,
+                Collections.emptyList(), Collections.emptyList(), emptyBoard
+        );
+
+        System.out.printf("Opening Strong Leave (0-0) : %.2f%%%n", eval.predictWinProb(openingStrong) * 100.0);
+        System.out.printf("Opening Heavy Leave  (0-0) : %.2f%%%n", eval.predictWinProb(openingHeavy) * 100.0);
+        System.out.printf("Bingo Lead (+139)          : %.2f%%%n", eval.predictWinProb(bingoLead) * 100.0);
+
+        for (int i = 0; i < 2000; i++) {
+            eval.predictWinProb(openingStrong);
+        }
+        int iters = 10_000;
+        long t0 = System.nanoTime();
+        double sink = 0.0;
+        for (int i = 0; i < iters; i++) {
+            sink += eval.predictWinProb(openingStrong);
+        }
+        double avgMs = (System.nanoTime() - t0) / (iters * 1_000_000.0);
+        System.out.printf("Avg pure-Java inference latency (%d runs): %.5f ms (sink=%.2f)%n", iters, avgMs, sink);
     }
 }

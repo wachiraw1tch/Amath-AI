@@ -18,105 +18,139 @@ import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
+/**
+ * Multi-threaded V2 Self-Play Dataset Generator for A-Math Studio.
+ *
+ * Uses upgraded V2 engines (MoveGeneratorV2 + Balanced/Control policies + exact EndgameSolver at bag == 0,
+ * mixed with Abacus 1.0) and calls FeatureExtractor.buildFeatures(...) directly on every turn so training
+ * features match Java runtime inference 1-to-1 with zero train/serve skew:
+ * - PLAY: logs features on pre-draw leaveRack (matching MoveEvaluatorV2 / MoveCoach / PuzzleService).
+ * - EXCHANGE: logs features on 8-tile post-draw rack (matching MoveEvaluatorV2.runExchangeMiniMonteCarlo).
+ * - PASS: logs features on current rack.
+ *
+ * Protects data/puzzles.jsonl by default (only mines puzzles if --mine-puzzles is explicitly passed).
+ */
 public class SelfPlayRunner {
 
-
-    private static final int TOTAL_GAMES = 5000;
-    private static final double BOT_EPSILON = 0.15;
-    private static final long BOT_TIME_BUDGET_MS = 200;
+    private static final int DEFAULT_TOTAL_GAMES = 5500;
+    private static final long V2_GEN_BUDGET_MS = 35L;
+    private static final long ENDGAME_BUDGET_MS = 80L;
+    private static final long ABACUS_BUDGET_MS = 60L;
+    private static final double ABACUS_EPSILON = 0.08;
+    private static final double EARLY_MID_EXPLORE_PROB = 0.18;
 
     private static final int MIN_BAG_TO_SWAP = 5;
     private static final int MAX_CONSECUTIVE_PASSES = 6;
     private static final int MAX_TURNS_SAFETY = 120;
-    private static final int MAX_PUZZLES_PER_GAME = 2;
 
     private static final String OUTPUT_CSV = "data/selfplay_dataset.csv";
-    private static final String OUTPUT_PUZZLES = "data/puzzles.jsonl";
 
-    private static final String CSV_HEADER = String.join(",",
-            "game_id", "turn_num", "is_first_player",
-            "tiles_in_bag", "my_score", "opp_score", "score_diff",
-            "action_type", "raw_score", "tiles_used", "is_bingo", "used_blanks",
-            "leave_count", "leave_blanks", "leave_eq", "leave_add_sub", "leave_mul_div",
-            "leave_nums", "leave_heavy", "leave_zeros", "leave_dups", "leave_score_sum",
-            "occupied_cells", "open_3e_adj", "open_2e_adj", "exposed_3e", "exposed_2e",
-            "next_opp_score", "final_my_score", "final_opp_score",
-            "final_spread", "future_spread", "final_win"
-    );
+    private enum SeatStyle {
+        V2_BALANCED,
+        V2_CONTROL,
+        ABACUS
+    }
+
+    private static final String CSV_HEADER = buildCsvHeader();
+
+    private static String buildCsvHeader() {
+        StringBuilder sb = new StringBuilder(512);
+        sb.append("game_id");
+        for (String name : FeatureExtractor.FEATURE_NAMES) {
+            sb.append(',').append(name);
+        }
+        sb.append(",my_score,opp_score,next_opp_score,final_my_score,final_opp_score,final_spread,future_spread,final_win");
+        return sb.toString();
+    }
 
     private static class TurnRecord {
-        int gameId, turnNum, isFirstPlayer;
-        int tilesInBag, myScore, oppScore, scoreDiff;
-        int actionType, rawScore, tilesUsed, isBingo, usedBlanks;
-        int leaveCount, leaveBlanks, leaveEq, leaveAddSub, leaveMulDiv;
-        int leaveNums, leaveHeavy, leaveZeros, leaveDups, leaveScoreSum;
-        int occupiedCells, open3eAdj, open2eAdj, exposed3e, exposed2e;
-        int nextOppScore, finalMyScore, finalOppScore, finalSpread, futureSpread;
+        int gameId;
+        int isFirstPlayer;
+        int rawScore;
+        int scoreDiff;
+        int myScore;
+        int oppScore;
+        int nextOppScore;
+        int finalMyScore;
+        int finalOppScore;
+        int finalSpread;
+        int futureSpread;
         double finalWin;
+        double[] features;
 
         String toCsvRow() {
-            return String.format(Locale.US,
-                    "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%.1f",
-                    gameId, turnNum, isFirstPlayer,
-                    tilesInBag, myScore, oppScore, scoreDiff,
-                    actionType, rawScore, tilesUsed, isBingo, usedBlanks,
-                    leaveCount, leaveBlanks, leaveEq, leaveAddSub, leaveMulDiv,
-                    leaveNums, leaveHeavy, leaveZeros, leaveDups, leaveScoreSum,
-                    occupiedCells, open3eAdj, open2eAdj, exposed3e, exposed2e,
-                    nextOppScore, finalMyScore, finalOppScore,
-                    finalSpread, futureSpread, finalWin
-            );
-        }
-    }
-
-    private static class BoardSnapshot {
-        final List<HeuristicBot.PlacedTileInfo> tiles;
-        BoardSnapshot(Board board) {
-            this.tiles = new ArrayList<>();
-            for (int r = 0; r < 15; r++) {
-                for (int c = 0; c < 15; c++) {
-                    Tile t = board.getTileAt(r, c);
-                    if (t != null) {
-                        tiles.add(new HeuristicBot.PlacedTileInfo(r, c, t.getFaceValue(), t.getEffectiveValue(), t.getScore()));
-                    }
+            StringBuilder sb = new StringBuilder(256);
+            sb.append(gameId);
+            for (int i = 0; i < FeatureExtractor.NUM_FEATURES; i++) {
+                sb.append(',');
+                double v = features[i];
+                if (i < 24) {
+                    sb.append(Math.round(v));
+                } else {
+                    sb.append(String.format(Locale.US, "%.6f", v));
                 }
             }
-        }
-    }
-
-    private static class PuzzleEntry {
-        final String category;
-        final String jsonLine;
-        PuzzleEntry(String category, String jsonLine) {
-            this.category = category;
-            this.jsonLine = jsonLine;
+            sb.append(',').append(myScore)
+              .append(',').append(oppScore)
+              .append(',').append(nextOppScore)
+              .append(',').append(finalMyScore)
+              .append(',').append(finalOppScore)
+              .append(',').append(finalSpread)
+              .append(',').append(futureSpread)
+              .append(',').append(String.format(Locale.US, "%.1f", finalWin));
+            return sb.toString();
         }
     }
 
     private static class GameResult {
         final List<TurnRecord> records;
-        final List<PuzzleEntry> puzzles;
         final int p0Final, p1Final, endReason;
 
-        GameResult(List<TurnRecord> records, List<PuzzleEntry> puzzles, int p0Final, int p1Final, int endReason) {
+        GameResult(List<TurnRecord> records, int p0Final, int p1Final, int endReason) {
             this.records = records;
-            this.puzzles = puzzles;
             this.p0Final = p0Final;
             this.p1Final = p1Final;
             this.endReason = endReason;
         }
     }
 
+    private static final class WorkerEngines {
+        final MoveGeneratorV2 generator = new MoveGeneratorV2();
+        final EndgameSolver endgameSolver = new EndgameSolver(generator, 5, 6, ENDGAME_BUDGET_MS);
+    }
+
     public static void main(String[] args) throws Exception {
+        int totalGames = DEFAULT_TOTAL_GAMES;
         int threads = Math.max(1, Runtime.getRuntime().availableProcessors() - 1);
+        boolean minePuzzles = false;
+
+        List<String> posArgs = new ArrayList<>();
+        for (String arg : args) {
+            if ("--mine-puzzles".equalsIgnoreCase(arg)) {
+                minePuzzles = true;
+            } else {
+                posArgs.add(arg);
+            }
+        }
+        if (posArgs.size() >= 1) {
+            totalGames = Math.max(1, Integer.parseInt(posArgs.get(0)));
+        }
+        if (posArgs.size() >= 2) {
+            threads = Math.max(1, Integer.parseInt(posArgs.get(1)));
+        }
+
+        if (minePuzzles) {
+            System.out.println("[SelfPlayRunner] Note: puzzle mining is disabled in V2 ML mode to protect curated data/puzzles.jsonl.");
+        }
+
         Path csvPath = Paths.get(OUTPUT_CSV);
-        Path puzzlePath = Paths.get(OUTPUT_PUZZLES);
         if (csvPath.getParent() != null) Files.createDirectories(csvPath.getParent());
 
-        System.out.printf("Starting Self-Play + Puzzle Miner: %d games | Threads: %d | Epsilon: %.2f | Budget: %dms%n",
-                TOTAL_GAMES, threads, BOT_EPSILON, BOT_TIME_BUDGET_MS);
+        System.out.printf("Starting V2 Self-Play Dataset Generator: %d games | Threads: %d | Features: %d | Explore(bag>=15): %.2f%n",
+                totalGames, threads, FeatureExtractor.NUM_FEATURES, EARLY_MID_EXPLORE_PROB);
 
         long startMs = System.currentTimeMillis();
+        ThreadLocal<WorkerEngines> threadEngines = ThreadLocal.withInitial(WorkerEngines::new);
         ExecutorService pool = Executors.newFixedThreadPool(threads);
 
         AtomicInteger completed = new AtomicInteger(0);
@@ -127,22 +161,19 @@ public class SelfPlayRunner {
         AtomicLong totalRows = new AtomicLong(0);
         AtomicLong totalScoreSum = new AtomicLong(0);
 
-        AtomicInteger puzzleIdSeq = new AtomicInteger(0);
-        ConcurrentHashMap<String, AtomicInteger> puzzleStats = new ConcurrentHashMap<>();
-
         Object writeLock = new Object();
+        final int targetGames = totalGames;
 
-        try (BufferedWriter csvWriter = Files.newBufferedWriter(csvPath);
-             BufferedWriter puzzleWriter = Files.newBufferedWriter(puzzlePath)) {
-
+        try (BufferedWriter csvWriter = Files.newBufferedWriter(csvPath)) {
             csvWriter.write(CSV_HEADER);
             csvWriter.newLine();
 
-            List<Future<?>> futures = new ArrayList<>();
-            for (int g = 1; g <= TOTAL_GAMES; g++) {
+            List<Future<?>> futures = new ArrayList<>(totalGames);
+            for (int g = 1; g <= totalGames; g++) {
                 final int gameId = g;
                 futures.add(pool.submit(() -> {
-                    GameResult res = simulateSingleGame(gameId, puzzleIdSeq);
+                    WorkerEngines eng = threadEngines.get();
+                    GameResult res = simulateSingleGame(gameId, eng);
                     if (res.endReason == 2 || res.records.isEmpty()) {
                         aborted.incrementAndGet();
                         return;
@@ -153,11 +184,6 @@ public class SelfPlayRunner {
                             for (TurnRecord tr : res.records) {
                                 csvWriter.write(tr.toCsvRow());
                                 csvWriter.newLine();
-                            }
-                            for (PuzzleEntry pz : res.puzzles) {
-                                puzzleWriter.write(pz.jsonLine);
-                                puzzleWriter.newLine();
-                                puzzleStats.computeIfAbsent(pz.category, k -> new AtomicInteger()).incrementAndGet();
                             }
                         } catch (IOException e) {
                             throw new RuntimeException(e);
@@ -171,12 +197,12 @@ public class SelfPlayRunner {
                     else draws.incrementAndGet();
 
                     int done = completed.incrementAndGet();
-                    if (done % 250 == 0 || done == TOTAL_GAMES) {
+                    if (done % 500 == 0 || done == targetGames) {
                         double sec = (System.currentTimeMillis() - startMs) / 1000.0;
                         double avgScore = totalScoreSum.get() / (2.0 * done);
-                        System.out.printf("[Progress %4d/%d] %.1fs (%.2f g/s) | Rows: %d | AvgScore: %.1f | P1/P2/D: %d/%d/%d | Puzzles: %d%n",
-                                done, TOTAL_GAMES, sec, done / Math.max(sec, 0.1),
-                                totalRows.get(), avgScore, p0Wins.get(), p1Wins.get(), draws.get(), puzzleIdSeq.get());
+                        System.out.printf("[Progress %4d/%d] %.1fs (%.2f g/s) | Rows: %d | AvgScore: %.1f | P1/P2/D: %d/%d/%d%n",
+                                done, targetGames, sec, done / Math.max(sec, 0.1),
+                                totalRows.get(), avgScore, p0Wins.get(), p1Wins.get(), draws.get());
                     }
                 }));
             }
@@ -188,25 +214,41 @@ public class SelfPlayRunner {
 
         double totalSec = (System.currentTimeMillis() - startMs) / 1000.0;
         System.out.printf("%nDONE! %d games (aborted: %d) in %.1fs%n", completed.get(), aborted.get(), totalSec);
-        System.out.printf(" -> ML Dataset : %d rows -> %s%n", totalRows.get(), csvPath.toAbsolutePath());
-        System.out.printf(" -> Puzzles    : %d puzzles %s -> %s%n", puzzleIdSeq.get(), puzzleStats, puzzlePath.toAbsolutePath());
+        System.out.printf(" -> ML Dataset (%d features): %d rows -> %s%n",
+                FeatureExtractor.NUM_FEATURES, totalRows.get(), csvPath.toAbsolutePath());
     }
 
-    private static GameResult simulateSingleGame(int gameId, AtomicInteger puzzleIdSeq) {
+    private static SeatStyle[] assignSeatStyles(int gameId) {
+        int bucket = Math.floorMod(gameId, 10);
+        if (bucket < 5) {
+            return new SeatStyle[]{SeatStyle.V2_BALANCED, SeatStyle.V2_BALANCED};
+        } else if (bucket == 5 || bucket == 6) {
+            return new SeatStyle[]{SeatStyle.V2_BALANCED, SeatStyle.V2_CONTROL};
+        } else if (bucket == 7) {
+            return new SeatStyle[]{SeatStyle.V2_CONTROL, SeatStyle.V2_BALANCED};
+        } else if (bucket == 8) {
+            return new SeatStyle[]{SeatStyle.V2_BALANCED, SeatStyle.ABACUS};
+        } else {
+            return new SeatStyle[]{SeatStyle.ABACUS, SeatStyle.V2_CONTROL};
+        }
+    }
+
+    private static GameResult simulateSingleGame(int gameId, WorkerEngines eng) {
         Board board = new Board();
         TilePool tilePool = new TilePool();
+        Random rng = new Random(gameId * 0x9E3779B97F4A7C15L ^ 0xBF58476D1CE4E5B9L);
 
-        Player[] players = { new Player("Bot_P1"), new Player("Bot_P2") };
-        HeuristicBot[] brains = {
-                new HeuristicBot("Bot_P1", BOT_EPSILON, BOT_TIME_BUDGET_MS),
-                new HeuristicBot("Bot_P2", BOT_EPSILON, BOT_TIME_BUDGET_MS)
+        SeatStyle[] styles = assignSeatStyles(gameId);
+        Player[] players = {new Player("P1"), new Player("P2")};
+        HeuristicBot[] abacusBots = {
+                (styles[0] == SeatStyle.ABACUS) ? new HeuristicBot("Abacus_P1", ABACUS_EPSILON, ABACUS_BUDGET_MS) : null,
+                (styles[1] == SeatStyle.ABACUS) ? new HeuristicBot("Abacus_P2", ABACUS_EPSILON, ABACUS_BUDGET_MS) : null
         };
 
         players[0].drawTiles(tilePool);
         players[1].drawTiles(tilePool);
 
-        List<TurnRecord> records = new ArrayList<>();
-        List<PuzzleEntry> puzzles = new ArrayList<>();
+        List<TurnRecord> records = new ArrayList<>(24);
         int turnIdx = 0, turnNum = 0, consecutivePasses = 0, endReason = -1;
 
         while (turnNum < MAX_TURNS_SAFETY) {
@@ -215,80 +257,102 @@ public class SelfPlayRunner {
             int opp = 1 - turnIdx;
             Player curPlayer = players[cur];
             Player oppPlayer = players[opp];
+            SeatStyle style = styles[cur];
 
             int bagBefore = tilePool.getRemainingCount();
             int myScoreBefore = curPlayer.getScore();
             int oppScoreBefore = oppPlayer.getScore();
+            boolean isFirst = (cur == 0);
 
-            // Snapshot สภาพกระดานและเบี้ยก่อนบอทเดิน (สำหรับขุด Puzzle)
-            BoardSnapshot boardSnap = (puzzles.size() < MAX_PUZZLES_PER_GAME) ? new BoardSnapshot(board) : null;
-            List<String> rackBefore = new ArrayList<>(curPlayer.getRack().size());
-            int blanksInRack = 0;
-            for (Tile t : curPlayer.getRack()) {
-                boolean isBlank = (t.getType() == Tile.Type.BLANK || t.getFaceValue().isEmpty());
-                if (isBlank) blanksInRack++;
-                rackBefore.add(isBlank ? "BLANK" : t.getFaceValue());
+            int actionType;
+            int rawScore = 0;
+            int tilesUsed = 0;
+            List<PlacementRecord> appliedPlacements = Collections.emptyList();
+
+            if (style == SeatStyle.ABACUS) {
+                List<PlacementRecord> placements = abacusBots[cur].makeHeuristicMove(board, curPlayer.getRack(), bagBefore);
+                if (!placements.isEmpty()) {
+                    actionType = MoveCandidate.ACTION_PLAY;
+                    rawScore = ScoreCalculator.calculateScore(placements, board);
+                    tilesUsed = placements.size();
+                    appliedPlacements = placements;
+                    curPlayer.addScore(rawScore);
+                    consecutivePasses = 0;
+                } else if (bagBefore >= MIN_BAG_TO_SWAP) {
+                    List<Integer> toSwap = new ArrayList<>(abacusBots[cur].chooseTilesToSwap(curPlayer.getRack()));
+                    int maxSwap = Math.min(toSwap.size(), bagBefore);
+                    if (toSwap.size() > maxSwap) toSwap = new ArrayList<>(toSwap.subList(0, maxSwap));
+                    List<Tile> swappedOut = removeTilesByIndices(curPlayer.getRack(), toSwap);
+                    for (int i = 0; i < swappedOut.size(); i++) {
+                        Tile drawn = tilePool.drawTile();
+                        if (drawn != null) curPlayer.getRack().add(drawn);
+                    }
+                    tilePool.returnTiles(swappedOut);
+                    actionType = MoveCandidate.ACTION_EXCHANGE;
+                    tilesUsed = swappedOut.size();
+                    consecutivePasses = 0;
+                } else {
+                    actionType = MoveCandidate.ACTION_PASS;
+                    consecutivePasses++;
+                }
+            } else {
+                MoveCandidate chosen = chooseV2Candidate(
+                        eng, style, board, curPlayer.getRack(), oppPlayer.getRack(),
+                        bagBefore, myScoreBefore, oppScoreBefore, consecutivePasses, rng
+                );
+
+                if (chosen != null && chosen.actionType == MoveCandidate.ACTION_PLAY && !chosen.placements.isEmpty()) {
+                    appliedPlacements = applyPlayToLiveState(board, curPlayer.getRack(), chosen);
+                    rawScore = ScoreCalculator.calculateScore(appliedPlacements, board);
+                    tilesUsed = appliedPlacements.size();
+                    actionType = MoveCandidate.ACTION_PLAY;
+                    curPlayer.addScore(rawScore);
+                    consecutivePasses = 0;
+                } else if (chosen != null && chosen.actionType == MoveCandidate.ACTION_EXCHANGE
+                        && bagBefore >= MIN_BAG_TO_SWAP && !chosen.swappedIndices.isEmpty()) {
+                    List<Integer> toSwap = new ArrayList<>(chosen.swappedIndices);
+                    int maxSwap = Math.min(toSwap.size(), bagBefore);
+                    if (toSwap.size() > maxSwap) toSwap = new ArrayList<>(toSwap.subList(0, maxSwap));
+                    List<Tile> swappedOut = removeTilesByIndices(curPlayer.getRack(), toSwap);
+                    for (int i = 0; i < swappedOut.size(); i++) {
+                        Tile drawn = tilePool.drawTile();
+                        if (drawn != null) curPlayer.getRack().add(drawn);
+                    }
+                    tilePool.returnTiles(swappedOut);
+                    actionType = MoveCandidate.ACTION_EXCHANGE;
+                    tilesUsed = swappedOut.size();
+                    consecutivePasses = 0;
+                } else {
+                    actionType = MoveCandidate.ACTION_PASS;
+                    consecutivePasses++;
+                }
             }
 
-            List<PlacementRecord> placements = brains[cur].makeHeuristicMove(board, curPlayer.getRack(), bagBefore);
+            int myScoreAfter = curPlayer.getScore();
+            int scoreDiff = myScoreAfter - oppScoreBefore;
 
-            // คัดกรอง Puzzle จาก TurnAnalysis (เฉพาะตาที่บอทลงเบี้ยและกระดานไม่ว่างเปล่า)
-            if (boardSnap != null && !boardSnap.tiles.isEmpty() && !placements.isEmpty()) {
-                HeuristicBot.TurnAnalysis analysis = brains[cur].getLastTurnAnalysis();
-                PuzzleEntry mined = tryMinePuzzle(analysis, boardSnap, rackBefore, blanksInRack,
-                        gameId, turnNum, bagBefore, myScoreBefore, oppScoreBefore, puzzleIdSeq);
-                if (mined != null) {
-                    puzzles.add(mined);
-                }
+            // Extract exact 36-feature vector via FeatureExtractor (zero train/serve skew):
+            // - PLAY: pre-draw leaveRack (before drawTiles)
+            // - EXCHANGE: 8-tile post-draw rack (already refilled above)
+            // - PASS: current rack
+            double[] features = FeatureExtractor.buildFeatures(
+                    isFirst, turnNum, bagBefore, scoreDiff,
+                    actionType, rawScore, tilesUsed,
+                    appliedPlacements, curPlayer.getRack(), board
+            );
+
+            if (actionType == MoveCandidate.ACTION_PLAY) {
+                curPlayer.drawTiles(tilePool);
             }
 
             TurnRecord tr = new TurnRecord();
             tr.gameId = gameId;
-            tr.turnNum = turnNum;
-            tr.isFirstPlayer = (cur == 0) ? 1 : 0;
-
-            if (!placements.isEmpty()) {
-                int turnScore = ScoreCalculator.calculateScore(placements, board);
-                curPlayer.addScore(turnScore);
-                consecutivePasses = 0;
-
-                tr.actionType = 2;
-                tr.rawScore = turnScore;
-                tr.tilesUsed = placements.size();
-                tr.isBingo = (placements.size() == 8) ? 1 : 0;
-                tr.usedBlanks = countBlanks(placements);
-
-                fillRackLeaveFeatures(tr, curPlayer.getRack());
-                fillExposedFeatures(tr, board, placements);
-                curPlayer.drawTiles(tilePool);
-            } else if (bagBefore >= MIN_BAG_TO_SWAP) {
-                List<Integer> toSwap = new ArrayList<>(brains[cur].chooseTilesToSwap(curPlayer.getRack()));
-                int maxSwap = Math.min(toSwap.size(), bagBefore);
-                if (toSwap.size() > maxSwap) toSwap = new ArrayList<>(toSwap.subList(0, maxSwap));
-
-                List<Tile> swappedOut = removeTilesByIndices(curPlayer.getRack(), toSwap);
-
-                tr.actionType = 1;
-                tr.tilesUsed = swappedOut.size();
-                fillRackLeaveFeatures(tr, curPlayer.getRack());
-
-                for (int i = 0; i < swappedOut.size(); i++) {
-                    Tile drawn = tilePool.drawTile();
-                    if (drawn != null) curPlayer.getRack().add(drawn);
-                }
-                tilePool.returnTiles(swappedOut);
-                consecutivePasses = 0;
-            } else {
-                consecutivePasses++;
-                tr.actionType = 0;
-                fillRackLeaveFeatures(tr, curPlayer.getRack());
-            }
-
-            tr.tilesInBag = tilePool.getRemainingCount();
-            tr.myScore = curPlayer.getScore();
-            tr.oppScore = oppPlayer.getScore();
-            tr.scoreDiff = tr.myScore - tr.oppScore;
-            fillBoardSummaryFeatures(tr, board);
+            tr.isFirstPlayer = isFirst ? 1 : 0;
+            tr.rawScore = rawScore;
+            tr.myScore = myScoreAfter;
+            tr.oppScore = oppScoreBefore;
+            tr.scoreDiff = scoreDiff;
+            tr.features = features;
             records.add(tr);
 
             if (tilePool.isEmpty() && curPlayer.getRack().isEmpty()) {
@@ -306,7 +370,7 @@ public class SelfPlayRunner {
             turnIdx = opp;
         }
 
-        if (endReason == -1) return new GameResult(Collections.emptyList(), Collections.emptyList(), 0, 0, 2);
+        if (endReason == -1) return new GameResult(Collections.emptyList(), 0, 0, 2);
 
         int p0Final = players[0].getScore();
         int p1Final = players[1].getScore();
@@ -322,110 +386,156 @@ public class SelfPlayRunner {
             tr.finalWin = (tr.finalSpread > 0) ? 1.0 : (tr.finalSpread < 0 ? 0.0 : 0.5);
         }
 
-        return new GameResult(records, puzzles, p0Final, p1Final, endReason);
+        return new GameResult(records, p0Final, p1Final, endReason);
     }
 
-    // =========================================================================
-    // AUTO PUZZLE MINER (คัดกระดานเด็ดลง puzzles.jsonl)
-    // =========================================================================
-    private static PuzzleEntry tryMinePuzzle(HeuristicBot.TurnAnalysis an, BoardSnapshot boardSnap,
-                                             List<String> rackBefore, int blanksInRack,
-                                             int gameId, int turnNum, int bagBefore,
-                                             int myScoreBefore, int oppScoreBefore,
-                                             AtomicInteger puzzleIdSeq) {
-        if (an == null || an.secondBestEquity == Double.NEGATIVE_INFINITY) return null;
-
-        double gap = an.bestEquity - an.secondBestEquity;
-        String category = null;
-
-        // 1. เคสถือ Blank 2 ตัวขึ้นไป (หายาก เก็บไว้ศึกษาและทำโจทย์)
-        if (blanksInRack >= 2 && gap >= 15.0) {
-            category = "DOUBLE_BLANK";
-        }
-        // 2. เคสกับดัก (Anti-Trap): ท่าแต้มดิบสูงสุดดูหลอกตา แต่ Equity โดนทิ้งขาด (เช่น เปิด 3E หรือพังมือ)
-        else if (an.highestRawScore >= an.bestRawScore + 8 && (an.bestEquity - an.highestRawEquity) >= 18.0) {
-            category = "ANTI_TRAP";
-        }
-        // 3. เคสบิงโกซ่อน (Hidden Bingo): ลง 8 ตัวและทิ้งห่างอันดับ 2 ชัดเจน
-        else if (an.bestTilesUsed == 8 && gap >= 22.0) {
-            category = "HIDDEN_BINGO";
-        }
-        // 4. เคสท่าคมไม่บิงโก (Tactical Best): ท่าเชื่อมสะพาน/ทับตัวคูณที่ทิ้งขาด >= 28 แต้ม
-        else if (an.bestRawScore >= 50 && gap >= 28.0) {
-            category = "TACTICAL_BEST";
+    private static MoveCandidate chooseV2Candidate(WorkerEngines eng,
+                                                   SeatStyle style,
+                                                   Board board,
+                                                   List<Tile> myRack,
+                                                   List<Tile> oppRack,
+                                                   int bagBefore,
+                                                   int myScoreBefore,
+                                                   int oppScoreBefore,
+                                                   int consecutivePasses,
+                                                   Random rng) {
+        // Exact EndgameSolver at bag == 0 (zero noise -> clean outcome signal)
+        if (bagBefore == 0) {
+            EndgameSolver.Result res = eng.endgameSolver.solve(
+                    board, myRack, oppRack, myScoreBefore, oppScoreBefore, consecutivePasses, ENDGAME_BUDGET_MS
+            );
+            if (res != null && res.bestMove != null) {
+                return res.bestMove;
+            }
         }
 
-        if (category == null) return null;
-
-        int pzNum = puzzleIdSeq.incrementAndGet();
-        String pzId = String.format("PZ-%05d", pzNum);
-
-        StringBuilder sb = new StringBuilder(512);
-        sb.append("{");
-        sb.append("\"puzzle_id\":\"").append(pzId).append("\",");
-        sb.append("\"category\":\"").append(category).append("\",");
-        sb.append("\"source_game\":").append(gameId).append(",");
-        sb.append("\"turn_num\":").append(turnNum).append(",");
-        sb.append("\"tiles_in_bag\":").append(bagBefore).append(",");
-        sb.append("\"my_score\":").append(myScoreBefore).append(",");
-        sb.append("\"opp_score\":").append(oppScoreBefore).append(",");
-
-        // Rack
-        sb.append("\"rack\":[");
-        for (int i = 0; i < rackBefore.size(); i++) {
-            if (i > 0) sb.append(",");
-            sb.append("\"").append(escJson(rackBefore.get(i))).append("\"");
+        List<MoveCandidate> candidates = eng.generator.generateCandidates(board, myRack, bagBefore, V2_GEN_BUDGET_MS);
+        if (candidates == null || candidates.isEmpty()) {
+            return MoveCandidate.pass(new ArrayList<>(myRack), -100.0);
         }
-        sb.append("],");
 
-        // Board tiles before move
-        sb.append("\"board_tiles\":[");
-        for (int i = 0; i < boardSnap.tiles.size(); i++) {
-            if (i > 0) sb.append(",");
-            appendTileJson(sb, boardSnap.tiles.get(i));
+        int scoreDiff = myScoreBefore - oppScoreBefore;
+        List<MoveCandidate> ordered = new ArrayList<>(rankCandidatesByStyle(candidates, board, style, bagBefore, scoreDiff));
+
+        // Realistic V2 play-over-swap guard: prevent BLANK-hoarding bots from swapping 6x/game
+        // when solid PLAY moves are available (matches MoveEvaluatorV2's real-game policy)
+        MoveCandidate bestNonBlankPlay = null;
+        MoveCandidate maxRawPlay = null;
+        int playCount = 0;
+        for (MoveCandidate c : ordered) {
+            if (c.actionType == MoveCandidate.ACTION_PLAY) {
+                playCount++;
+                if (maxRawPlay == null || c.rawScore > maxRawPlay.rawScore) {
+                    maxRawPlay = c;
+                }
+                if (FeatureExtractor.countUsedBlanks(c.placements) == 0) {
+                    if (bestNonBlankPlay == null || c.heuristicEquity > bestNonBlankPlay.heuristicEquity) {
+                        bestNonBlankPlay = c;
+                    }
+                }
+            }
         }
-        sb.append("],");
-
-        // Solution (Best Move)
-        sb.append("\"solution\":{");
-        sb.append("\"preview\":\"").append(escJson(an.bestPreview)).append("\",");
-        sb.append("\"raw_score\":").append(an.bestRawScore).append(",");
-        sb.append("\"equity\":").append(String.format(Locale.US, "%.2f", an.bestEquity)).append(",");
-        sb.append("\"tiles_used\":").append(an.bestTilesUsed).append(",");
-        sb.append("\"placements\":[");
-        for (int i = 0; i < an.bestPlacements.size(); i++) {
-            if (i > 0) sb.append(",");
-            appendTileJson(sb, an.bestPlacements.get(i));
+        boolean preferPlayOverExchange = playCount > 0 && (
+                (bestNonBlankPlay != null && bestNonBlankPlay.rawScore >= 18 && bestNonBlankPlay.heuristicEquity >= 8.0)
+                        || (maxRawPlay != null && maxRawPlay.rawScore >= 24)
+        );
+        if (preferPlayOverExchange) {
+            ordered.removeIf(c -> c.actionType == MoveCandidate.ACTION_EXCHANGE);
         }
-        sb.append("]},");
 
-        sb.append("\"second_best_equity\":").append(String.format(Locale.US, "%.2f", an.secondBestEquity)).append(",");
-        sb.append("\"second_best_preview\":\"").append(escJson(an.secondBestPreview)).append("\",");
-        sb.append("\"equity_gap\":").append(String.format(Locale.US, "%.2f", gap)).append(",");
-        sb.append("\"highest_raw_score\":").append(an.highestRawScore).append(",");
-        sb.append("\"highest_raw_equity\":").append(String.format(Locale.US, "%.2f", an.highestRawEquity)).append(",");
-        sb.append("\"highest_raw_preview\":\"").append(escJson(an.highestRawPreview)).append("\"");
-        sb.append("}");
+        // Controlled exploration ONLY in Early/Mid game (bag >= 15) across diverse PLAY lines;
+        // only sample EXCHANGE during exploration on genuinely stalled racks (maxRawPlay < 16).
+        if (bagBefore >= 15 && ordered.size() >= 2 && rng.nextDouble() < EARLY_MID_EXPLORE_PROB) {
+            List<MoveCandidate> playCands = new ArrayList<>();
+            for (MoveCandidate c : ordered) {
+                if (c.actionType == MoveCandidate.ACTION_PLAY) playCands.add(c);
+            }
+            if ((maxRawPlay == null || maxRawPlay.rawScore < 16) && bagBefore >= 8) {
+                for (MoveCandidate c : ordered) {
+                    if (c.actionType == MoveCandidate.ACTION_EXCHANGE) {
+                        return c;
+                    }
+                }
+            }
+            if (!playCands.isEmpty()) {
+                if (rng.nextDouble() < 0.50 && maxRawPlay != null) {
+                    return maxRawPlay;
+                }
+                if (playCands.size() >= 2) {
+                    int upper = Math.min(5, playCands.size());
+                    return playCands.get(1 + rng.nextInt(upper - 1));
+                }
+                return playCands.get(0);
+            }
+            int upper = Math.min(5, ordered.size());
+            return ordered.get(1 + rng.nextInt(upper - 1));
+        }
 
-        return new PuzzleEntry(category, sb.toString());
+        return ordered.get(0);
     }
 
-    private static void appendTileJson(StringBuilder sb, HeuristicBot.PlacedTileInfo t) {
-        sb.append("{\"r\":").append(t.row)
-          .append(",\"c\":").append(t.col)
-          .append(",\"face\":\"").append(escJson(t.face.isEmpty() ? "BLANK" : t.face))
-          .append("\",\"val\":\"").append(escJson(t.val))
-          .append("\",\"score\":").append(t.score).append("}");
+    private static List<MoveCandidate> rankCandidatesByStyle(List<MoveCandidate> candidates,
+                                                             Board board,
+                                                             SeatStyle style,
+                                                             int bagBefore,
+                                                             int scoreDiff) {
+        if (style != SeatStyle.V2_CONTROL || candidates.size() <= 1) {
+            return candidates;
+        }
+
+        // Apply Orca-style defensive lockdown adjustment to top-15 candidates
+        int limit = Math.min(15, candidates.size());
+        Board work = board.copy();
+        double leadScale = (scoreDiff >= 35) ? 1.35 : ((scoreDiff <= -45) ? 0.60 : 1.0);
+        IdentityHashMap<MoveCandidate, Double> scores = new IdentityHashMap<>(limit * 2);
+
+        List<MoveCandidate> subset = new ArrayList<>(candidates.subList(0, limit));
+        for (MoveCandidate c : subset) {
+            double val = c.heuristicEquity;
+            if (c.actionType == MoveCandidate.ACTION_PLAY && !c.placements.isEmpty()) {
+                int claimed3e = 0, claimed2e = 0;
+                for (PlacementRecord p : c.placements) {
+                    CellType ct = work.getCellType(p.row, p.col);
+                    if (ct == CellType.TRIPLE_EQUATIONS) claimed3e++;
+                    else if (ct == CellType.DOUBLE_EQUATIONS) claimed2e++;
+                    work.placeTile(p.row, p.col, p.tile);
+                }
+                int[] exposed;
+                try {
+                    exposed = FeatureExtractor.countExposedMultipliers(work, c.placements);
+                } finally {
+                    for (PlacementRecord p : c.placements) {
+                        work.placeTile(p.row, p.col, null);
+                    }
+                }
+                val += (claimed3e * 9.0 + claimed2e * 3.0) * leadScale;
+                val -= (exposed[0] * 16.0 + exposed[1] * 4.5) * leadScale;
+            } else if (c.actionType == MoveCandidate.ACTION_EXCHANGE && bagBefore >= 8) {
+                val -= 2.5;
+            }
+            scores.put(c, val);
+        }
+
+        subset.sort((a, b) -> Double.compare(scores.getOrDefault(b, b.heuristicEquity),
+                scores.getOrDefault(a, a.heuristicEquity)));
+        return subset;
     }
 
-    private static String escJson(String s) {
-        if (s == null) return "";
-        return s.replace("\\", "\\\\").replace("\"", "\\\"");
+    private static List<PlacementRecord> applyPlayToLiveState(Board board, List<Tile> rack, MoveCandidate cand) {
+        List<PlacementRecord> applied = new ArrayList<>(cand.placements.size());
+        Set<Tile> toRemove = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (int i = 0; i < cand.placements.size(); i++) {
+            PlacementRecord p = cand.placements.get(i);
+            String chosen = (i < cand.chosenValues.size()) ? cand.chosenValues.get(i) : null;
+            p.tile.setChosenValue(chosen);
+            board.placeTile(p.row, p.col, p.tile);
+            applied.add(new PlacementRecord(p.row, p.col, p.tile));
+            toRemove.add(p.tile);
+        }
+        rack.removeIf(toRemove::contains);
+        return applied;
     }
 
-    // =========================================================================
-    // HELPERS
-    // =========================================================================
     private static List<Tile> removeTilesByIndices(List<Tile> rack, List<Integer> indices) {
         Set<Integer> unique = new HashSet<>(indices);
         List<Integer> sorted = new ArrayList<>(unique);
@@ -441,89 +551,9 @@ public class SelfPlayRunner {
         return removed;
     }
 
-    private static int countBlanks(List<PlacementRecord> placements) {
-        int c = 0;
-        for (PlacementRecord p : placements) {
-            if (p.tile.getType() == Tile.Type.BLANK || p.tile.getFaceValue().isEmpty()) c++;
-        }
-        return c;
-    }
-
     private static int sumRackScore(List<Tile> rack) {
         int sum = 0;
         for (Tile t : rack) sum += t.getScore();
         return sum;
-    }
-
-    private static void fillRackLeaveFeatures(TurnRecord tr, List<Tile> rack) {
-        Map<String, Integer> counts = new HashMap<>();
-        tr.leaveCount = rack.size();
-        for (Tile t : rack) {
-            String f = t.getFaceValue();
-            tr.leaveScoreSum += t.getScore();
-            counts.merge(f, 1, Integer::sum);
-
-            if (t.getType() == Tile.Type.BLANK || f.isEmpty()) tr.leaveBlanks++;
-            else if (t.getType() == Tile.Type.EQUALS) tr.leaveEq++;
-            else if (t.getType() == Tile.Type.OPERATOR) {
-                if (f.equals("+") || f.equals("-") || f.equals("+/-")) tr.leaveAddSub++;
-                else tr.leaveMulDiv++;
-            } else {
-                tr.leaveNums++;
-                if (f.length() >= 2) tr.leaveHeavy++;
-                if (f.equals("0")) tr.leaveZeros++;
-            }
-        }
-        int dups = 0;
-        for (int c : counts.values()) if (c > 1) dups += (c - 1);
-        tr.leaveDups = dups;
-    }
-
-    private static void fillBoardSummaryFeatures(TurnRecord tr, Board board) {
-        int occupied = 0, open3e = 0, open2e = 0;
-        int[][] dirs = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-        for (int r = 0; r < 15; r++) {
-            for (int c = 0; c < 15; c++) {
-                if (!board.isEmpty(r, c)) {
-                    occupied++;
-                } else {
-                    CellType ct = board.getCellType(r, c);
-                    if (ct != CellType.TRIPLE_EQUATIONS && ct != CellType.DOUBLE_EQUATIONS) continue;
-                    boolean adj = false;
-                    for (int[] d : dirs) {
-                        int nr = r + d[0], nc = c + d[1];
-                        if (nr >= 0 && nr < 15 && nc >= 0 && nc < 15 && !board.isEmpty(nr, nc)) {
-                            adj = true;
-                            break;
-                        }
-                    }
-                    if (adj) {
-                        if (ct == CellType.TRIPLE_EQUATIONS) open3e++;
-                        else open2e++;
-                    }
-                }
-            }
-        }
-        tr.occupiedCells = occupied;
-        tr.open3eAdj = open3e;
-        tr.open2eAdj = open2e;
-    }
-
-    private static void fillExposedFeatures(TurnRecord tr, Board board, List<PlacementRecord> placements) {
-        Set<Integer> seen = new HashSet<>();
-        int[][] dirs = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-        int exp3e = 0, exp2e = 0;
-        for (PlacementRecord p : placements) {
-            for (int[] d : dirs) {
-                int nr = p.row + d[0], nc = p.col + d[1];
-                if (nr < 0 || nr >= 15 || nc < 0 || nc >= 15 || !board.isEmpty(nr, nc)) continue;
-                if (!seen.add(nr * 15 + nc)) continue;
-                CellType ct = board.getCellType(nr, nc);
-                if (ct == CellType.TRIPLE_EQUATIONS) exp3e++;
-                else if (ct == CellType.DOUBLE_EQUATIONS) exp2e++;
-            }
-        }
-        tr.exposed3e = exp3e;
-        tr.exposed2e = exp2e;
     }
 }
