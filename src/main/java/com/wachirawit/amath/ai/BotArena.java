@@ -191,6 +191,7 @@ public class BotArena {
         int threads = defaultThreads;
         boolean roundRobinMode = true;
         boolean phase23bOnly = false;
+        boolean taipanOnly = false;
         boolean runAll = false;
 
         List<String> posArgs = new ArrayList<>();
@@ -198,9 +199,15 @@ public class BotArena {
             if ("--round-robin".equalsIgnoreCase(arg)) {
                 roundRobinMode = true;
                 phase23bOnly = false;
+                taipanOnly = false;
             } else if ("--phase23b".equalsIgnoreCase(arg)) {
                 phase23bOnly = true;
                 roundRobinMode = false;
+                taipanOnly = false;
+            } else if ("--taipan".equalsIgnoreCase(arg)) {
+                taipanOnly = true;
+                roundRobinMode = false;
+                phase23bOnly = false;
             } else if ("--all".equalsIgnoreCase(arg)) {
                 runAll = true;
             } else {
@@ -229,6 +236,10 @@ public class BotArena {
         if (phase23bOnly) {
             results.add(runSeries("Match C: Taipan 2.0 vs Abacus 1.0", BotKind.TAIPAN, BotKind.ABACUS, numPairs, threads, sharedMl));
             results.add(runSeries("Match D: Taipan 2.0 vs Taipan (no sim)", BotKind.TAIPAN, BotKind.TAIPAN_ENDGAME, numPairs, threads, sharedMl));
+            printSummaryTable(results);
+        } else if (taipanOnly) {
+            results.add(runSeries("Taipan 2.0 vs Abacus 1.0", BotKind.TAIPAN, BotKind.ABACUS, numPairs, threads, sharedMl));
+            results.add(runSeries("Taipan 2.0 vs Orca 1.0", BotKind.TAIPAN, BotKind.ORCA, numPairs, threads, sharedMl));
             printSummaryTable(results);
         } else {
             if (runAll) {

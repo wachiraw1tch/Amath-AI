@@ -7,10 +7,15 @@ import com.wachirawit.amath.model.Tile;
 import com.wachirawit.amath.model.TilePool;
 import com.wachirawit.amath.ui.GameController.PlacementRecord;
 
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
 import java.util.*;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 /**
- * Unit tests for Taipan 2.0's EndgameSolver (bag == 0):
+ * JUnit 5 unit tests for Taipan 2.0's EndgameSolver (bag == 0):
  * 1. Blocking optimal line beats higher-raw-score greedy blunder.
  * 2. Optimal rack-out beats higher-raw-score non-rack-out move (2x opponent rack penalty).
  * 3. Live Board and Rack objects are strictly untouched after search.
@@ -20,17 +25,11 @@ import java.util.*;
 public class EndgameSolverTest {
 
     private static final double MAX_ALLOWED_MS = 450.0;
+    private static EndgameSolver solver;
 
-    public static void main(String[] args) {
-        System.out.println("=== Taipan 2.0 EndgameSolver Test Suite ===");
-        EndgameSolver solver = new EndgameSolver();
-
-        testBlockingLineBeatsGreedyBlunder(solver);
-        testRackOutBeatsHigherRawNonRackOut(solver);
-        testBotV2EndgameDelegationAndLatency();
-        testDeriveOpponentRackFromUnseenTiles();
-
-        System.out.println("\nALL ENDGAME SOLVER TESTS PASSED!");
+    @BeforeAll
+    static void setUp() {
+        solver = new EndgameSolver();
     }
 
     /**
@@ -47,7 +46,8 @@ public class EndgameSolverTest {
      *   - Blocking move on Row 7: +@(7,12), 0@(7,13) -> +18 pts (lower rawScore!), blocks Row 7 3E!
      *     Opponent can at most play 1@(7,4), 2@(7,5), =@(7,6) for ~22 pts & rack-out (-12) => WIN (+4)!
      */
-    private static void testBlockingLineBeatsGreedyBlunder(EndgameSolver solver) {
+    @Test
+    void testBlockingLineBeatsGreedyBlunder() {
         System.out.println("\n--- Test 1: Blocking Optimal Line vs Greedy Blunder ---");
         Board board = buildBlockingPuzzleBoard();
         assertTrue(EquationValidator.isValid(board), "Test 1 initial board must be valid");
@@ -139,7 +139,8 @@ public class EndgameSolverTest {
      *         - RACK-OUT spread = `+15 + 46 = +61` (and game ends immediately!)
      *         - Greedy `+45` spread: leaves `[=, 5]`, opponent plays? Even if opponent passes, I might still have to spend a turn or opponent plays `19` / `17` / `13` (e.g. if opp has `[19(7), 17(6), 13(6), -(2), =(1), 6(2)]` opp drops huge tiles and scores!).
      */
-    private static void testRackOutBeatsHigherRawNonRackOut(EndgameSolver solver) {
+    @Test
+    void testRackOutBeatsHigherRawNonRackOut() {
         System.out.println("\n--- Test 2: Rack-Out Optimal Line vs Higher-Raw Non-Rack-Out ---");
         Board board = new Board();
 
@@ -198,7 +199,8 @@ public class EndgameSolverTest {
      * Test 3: Verify BotV2 delegates to EndgameSolver when bag == 0 & enableEndgameSolver == true,
      * logs [Taipan 2.0] EndgameSolver: ..., finishes under 450 ms, and applies the move cleanly.
      */
-    private static void testBotV2EndgameDelegationAndLatency() {
+    @Test
+    void testBotV2EndgameDelegationAndLatency() {
         System.out.println("\n--- Test 3: BotV2 EndgameSolver Delegation & Latency ---");
         Board board = buildBlockingPuzzleBoard();
         List<Tile> myRack = new ArrayList<>(Arrays.asList(
@@ -230,7 +232,8 @@ public class EndgameSolverTest {
     /**
      * Test 4: Verify deriveOpponentRack recovers exact unseen tiles when tilesInBag == 0.
      */
-    private static void testDeriveOpponentRackFromUnseenTiles() {
+    @Test
+    void testDeriveOpponentRackFromUnseenTiles() {
         System.out.println("\n--- Test 4: Exact Opponent Rack Derivation (bag == 0) ---");
         TilePool pool = new TilePool(42L);
         List<Tile> myRack = new ArrayList<>();
@@ -320,10 +323,6 @@ public class EndgameSolverTest {
     private static Tile num(String face, int score) { return new Tile(Tile.Type.NUMBER, face, score); }
     private static Tile op(String face, int score) { return new Tile(Tile.Type.OPERATOR, face, score); }
     private static Tile eq() { return new Tile(Tile.Type.EQUALS, "=", 1); }
-
-    private static void assertTrue(boolean cond, String msg) {
-        if (!cond) throw new AssertionError(msg);
-    }
 
     private static class BoardSnapshot {
         final Tile[][] tiles = new Tile[15][15];

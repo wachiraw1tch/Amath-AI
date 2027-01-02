@@ -184,7 +184,9 @@ public class MoveEvaluatorV2 {
                     double[] feats = FeatureExtractor.buildFeaturesForCandidate(
                             cand, workBoard, actorIsFirst, turnNum, tilesInBag, myScoreBefore, oppScoreBefore
                     );
-                    cand.winProb = winProbEvaluator.predictWinProb(feats);
+                    double rawWp = winProbEvaluator.predictWinProb(feats);
+                    double blunderPenalty = computeTacticalBlunderPenalty(cand, feats, tilesInBag);
+                    cand.winProb = Math.max(0.001, Math.min(0.999, rawWp - blunderPenalty));
                     if (!usesBlankTile(cand.placements)) {
                         if (bestNonBlankPlay == null
                                 || cand.heuristicEquity > bestNonBlankPlay.heuristicEquity
@@ -378,6 +380,72 @@ public class MoveEvaluatorV2 {
             return "BLANK";
         }
         return t.getFaceValue().replace("×", "x");
+    }
+
+    /**
+     * Explicit WinProb penalty for low-value plays that hand over direct 3E/2E multiplier
+     * access or burn critical '=' / BLANK tiles for minimal points (addressing sparse regions
+     * in V1 self-play LightGBM training data).
+     */
+    static double computeTacticalBlunderPenalty(MoveCandidate cand, double[] feats, int tilesInBag) {
+        if (cand == null || cand.actionType != MoveCandidate.ACTION_PLAY || tilesInBag <= 0) {
+            return 0.0;
+        }
+        if (cand.isBingo() || cand.leaveRack.isEmpty()) {
+            return 0.0;
+        }
+
+        int raw = cand.rawScore;
+        int exposed3e = (int) feats[22];
+        int exposed2e = (int) feats[23];
+        int leaveEq = (int) feats[11];
+        int usedBlanks = (int) feats[8];
+        int usedEquals = countUsedEquals(cand.placements);
+
+        double penalty = 0.0;
+
+        // 1. Direct multiplier exposure penalty (steep on low-point plays)
+        if (exposed3e > 0) {
+            double per3e = 0.006;
+            if (raw < 28) {
+                per3e += 0.044 * ((28.0 - raw) / 28.0);
+            }
+            penalty += exposed3e * per3e;
+        }
+        if (exposed2e > 0) {
+            double per2e = 0.002;
+            if (raw < 20) {
+                per2e += 0.028 * ((20.0 - raw) / 20.0);
+            }
+            penalty += exposed2e * per2e;
+        }
+
+        // 2. '=' preservation penalty — burning '=' (especially your last '=') for minimal points
+        if (tilesInBag >= 5 && usedEquals > 0) {
+            if (leaveEq == 0 && raw < 18) {
+                penalty += 0.032 * ((18.0 - raw) / 18.0);
+            } else if (raw < 12) {
+                penalty += 0.012 * ((12.0 - raw) / 12.0);
+            }
+        }
+
+        // 3. Blank preservation penalty — burning BLANK on a minimal-point play
+        if (tilesInBag >= 5 && usedBlanks > 0 && raw < 22) {
+            penalty += usedBlanks * 0.026 * ((22.0 - raw) / 22.0);
+        }
+
+        return penalty;
+    }
+
+    static int countUsedEquals(List<PlacementRecord> placements) {
+        if (placements == null) return 0;
+        int count = 0;
+        for (PlacementRecord p : placements) {
+            if (p.tile.getType() == Tile.Type.EQUALS || "=".equals(p.tile.getFaceValue())) {
+                count++;
+            }
+        }
+        return count;
     }
 
     private static boolean usesBlankTile(List<PlacementRecord> placements) {

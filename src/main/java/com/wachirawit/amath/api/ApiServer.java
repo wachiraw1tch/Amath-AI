@@ -6,7 +6,9 @@ import io.javalin.Javalin;
 import io.javalin.http.BadRequestResponse;
 import io.javalin.http.Context;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -16,26 +18,35 @@ import java.util.List;
 public class ApiServer {
 
     public static final int DEFAULT_PORT = 8080;
+    public static final String DEFAULT_ALLOWED_ORIGINS = "http://localhost:5173,http://localhost:3000";
 
     private final GameSessionManager sessionManager;
     private final PuzzleService puzzleService;
+    private final List<String> allowedOrigins;
     private Javalin app;
 
     public ApiServer() {
-        this(new GameSessionManager(), new PuzzleService());
+        this(new GameSessionManager(), new PuzzleService(), resolveAllowedOrigins(System.getenv("ALLOWED_ORIGINS")));
     }
 
     public ApiServer(GameSessionManager sessionManager) {
-        this(sessionManager, new PuzzleService());
+        this(sessionManager, new PuzzleService(), resolveAllowedOrigins(System.getenv("ALLOWED_ORIGINS")));
     }
 
     public ApiServer(GameSessionManager sessionManager, PuzzleService puzzleService) {
+        this(sessionManager, puzzleService, resolveAllowedOrigins(System.getenv("ALLOWED_ORIGINS")));
+    }
+
+    public ApiServer(GameSessionManager sessionManager, PuzzleService puzzleService, List<String> allowedOrigins) {
         this.sessionManager = (sessionManager != null) ? sessionManager : new GameSessionManager();
         this.puzzleService = (puzzleService != null) ? puzzleService : new PuzzleService();
+        this.allowedOrigins = (allowedOrigins != null && !allowedOrigins.isEmpty())
+                ? Collections.unmodifiableList(new ArrayList<>(allowedOrigins))
+                : resolveAllowedOrigins(null);
     }
 
     public Javalin start(int port) {
-        this.app = createApp(this.sessionManager, this.puzzleService).start(port);
+        this.app = createApp(this.sessionManager, this.puzzleService, this.allowedOrigins).start(port);
         return this.app;
     }
 
@@ -44,10 +55,15 @@ public class ApiServer {
             this.app.stop();
             this.app = null;
         }
+        this.sessionManager.shutdown();
     }
 
     public int getPort() {
         return (this.app != null) ? this.app.port() : -1;
+    }
+
+    public List<String> getAllowedOrigins() {
+        return allowedOrigins;
     }
 
     public GameSessionManager getSessionManager() {
@@ -58,16 +74,45 @@ public class ApiServer {
         return puzzleService;
     }
 
+    public static List<String> resolveAllowedOrigins(String rawOrigins) {
+        String source = (rawOrigins == null || rawOrigins.isBlank()) ? DEFAULT_ALLOWED_ORIGINS : rawOrigins;
+        List<String> origins = new ArrayList<>();
+        for (String part : source.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                origins.add(trimmed);
+            }
+        }
+        if (origins.isEmpty()) {
+            return Arrays.asList("http://localhost:5173", "http://localhost:3000");
+        }
+        return Collections.unmodifiableList(origins);
+    }
+
     public static Javalin createApp(GameSessionManager manager) {
-        return createApp(manager, new PuzzleService());
+        return createApp(manager, new PuzzleService(), resolveAllowedOrigins(System.getenv("ALLOWED_ORIGINS")));
     }
 
     public static Javalin createApp(GameSessionManager manager, PuzzleService puzzles) {
+        return createApp(manager, puzzles, resolveAllowedOrigins(System.getenv("ALLOWED_ORIGINS")));
+    }
+
+    public static Javalin createApp(GameSessionManager manager, PuzzleService puzzles, List<String> allowedOrigins) {
+        List<String> effectiveOrigins = (allowedOrigins != null && !allowedOrigins.isEmpty())
+                ? allowedOrigins
+                : resolveAllowedOrigins(null);
+
         Javalin app = Javalin.create(config -> {
             config.showJavalinBanner = false;
             config.bundledPlugins.enableCors(cors -> cors.addRule(rule -> {
-                rule.allowHost("http://localhost:5173", "http://localhost:3000");
-                rule.allowCredentials = true;
+                if (effectiveOrigins.contains("*")) {
+                    rule.anyHost();
+                } else {
+                    String first = effectiveOrigins.get(0);
+                    String[] rest = effectiveOrigins.subList(1, effectiveOrigins.size()).toArray(new String[0]);
+                    rule.allowHost(first, rest);
+                    rule.allowCredentials = true;
+                }
             }));
         });
 
@@ -230,11 +275,12 @@ public class ApiServer {
         }
 
         ApiServer server = new ApiServer();
+        Runtime.getRuntime().addShutdownHook(new Thread(server::stop, "amath-api-shutdown"));
         server.start(port);
         System.out.println("=================================================================");
         System.out.println("  A-Math Studio REST API Server running on http://localhost:" + server.getPort());
         System.out.println("  Engines : Abacus 1.0 | Orca 1.0 | Taipan 2.0");
-        System.out.println("  CORS    : http://localhost:5173, http://localhost:3000");
+        System.out.println("  CORS    : " + String.join(", ", server.getAllowedOrigins()));
         System.out.println("  Routes  : GET  /api/health");
         System.out.println("            GET  /api/bots");
         System.out.println("            POST /api/games");

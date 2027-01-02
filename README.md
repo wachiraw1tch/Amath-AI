@@ -35,10 +35,17 @@ An end-to-end **A-Math (mathematical crossword) AI engine, real-time ML coaching
 | :--- | :--- | :---: | :--- |
 | **Abacus 1.0** | `HeuristicBot` | Slate (`#455A64`) | **Classic Fast** — 1-ply heuristic search balancing raw score, rack-leave synergy, and multiplier exposure (~15 ms/turn). Frozen V1 baseline. |
 | **Orca 1.0** | `OrcaBot` | Ocean Teal (`#00695C`) | **Defensive Control** — Anti-`3E`/`2E` board lockdown with score-lead scaling, downside-aware **2-Ply CVaR Monte Carlo** simming, and exact endgame solving. |
-| **Taipan 2.0** | `BotV2` | Crimson (`#C62828`) | **Balanced Pro** — `MoveGeneratorV2` + `MoveEvaluatorV2` (**LightGBM** 24-feature win-probability model) + selective **2-Ply CRN Monte Carlo** simming (Bayesian prior-anchored) + **Exact Alpha-Beta `EndgameSolver`** (`bag == 0`). |
+| **Taipan 2.0** | `BotV2` | Crimson (`#C62828`) | **Balanced Pro** — `MoveGeneratorV2` + `MoveEvaluatorV2` (**LightGBM** 24-feature win-probability model + low-score `3E`/`2E` & `=` blunder guards) + **48-rollout CRN 3-Ply Monte Carlo Sim** + **Exact Alpha-Beta `EndgameSolver`** (`bag == 0`). |
 
 - **Zero-Dependency ML Inference (`WinProbEvaluator`):** Loads `models/win_prob_lgbm.txt` (293 decision trees trained on 5,000 self-play games, 24 features, ROC-AUC `0.8910`) directly in pure Java with `< 0.1 ms` per evaluation.
 - **Exact Endgame Solver (`EndgameSolver`):** Activates when `tilesInBag == 0` (perfect information: unseen tiles = exact opponent rack), running depth-limited Alpha-Beta minimax with rack-out bonuses and remaining-tile penalties within a strict `350–400 ms` budget.
+
+#### Paired-Seed Arena Benchmarks (`BotArena` — 100 Paired Seeds / 200 Games per Matchup)
+
+| Matchup (Side A vs Side B) | W / L / D | Win Rate | Avg For / Against | Avg Spread | Paired t-stat | Avg Think (A / B) | Avg Rollouts |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Taipan 2.0 vs Abacus 1.0** | **129 / 71 / 0** | **64.50%** | 448.5 / 394.2 | **+54.21 pts** | **`+6.08`** | 41.1 / 14.2 ms | 48.0 |
+| **Taipan 2.0 vs Orca 1.0** | **107 / 93 / 0** | **53.50%** | 421.6 / 403.9 | **+17.65 pts** | **`+2.34`** | 38.8 / 25.6 ms | 48.0 |
 
 ### 2. Live AI Coach & Match Telemetry
 - **Real-Time Win-Chance Eval Bar & Momentum Chart:** Tracks turn-by-turn player win probability across the match and renders a post-game **Match Momentum** sparkline with Peak Win Chance and dynamic Coach Takeaway.

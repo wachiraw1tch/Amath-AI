@@ -6,33 +6,32 @@ import com.wachirawit.amath.model.Board;
 import com.wachirawit.amath.model.Tile;
 import com.wachirawit.amath.ui.GameController.PlacementRecord;
 
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
 import java.util.*;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 /**
- * Regression test runner for MoveGeneratorV2 (Cases 1-4 + Deduplication + Bag < 5 check).
+ * JUnit 5 regression test suite for MoveGeneratorV2 (Cases 1-4 + Deduplication + Bag < 5 check).
  */
 public class MoveGeneratorV2Test {
 
     private static final long TIME_BUDGET_MS = 550L;
+    private static MoveGeneratorV2 generator;
 
-    public static void main(String[] args) {
-        System.out.println("=== MoveGeneratorV2 Regression Test Suite ===");
-        MoveGeneratorV2 generator = new MoveGeneratorV2();
-
-        testCase1NoEqualsBingo108(generator);
-        testCase2MirrorFlipBingo112(generator);
-        testCase3BalancedTwoEndedBingo133(generator);
-        testCase4MultiplicativeIdentity3E84(generator);
-        testNoExchangeWhenBagBelowFive(generator);
-
-        System.out.println("\nALL TESTS PASSED SUCCESSFULLY!");
+    @BeforeAll
+    static void setUp() {
+        generator = new MoveGeneratorV2();
     }
 
     // =========================================================================
     // CASE 1: +108 x4 Bingo, NO '=' in rack (bridges '-' at (5,3) and '=' at (7,3))
     // Expected: 12÷6-1=-3+4 on col 3 (rows 2..11), rawScore = 108, within 550ms
     // =========================================================================
-    private static void testCase1NoEqualsBingo108(MoveGeneratorV2 generator) {
+    @Test
+    void testCase1NoEqualsBingo108() {
         System.out.println("\n--- Case 1: +108 x4 Bingo (No '=' in Rack) ---");
         Board board = new Board();
 
@@ -97,7 +96,8 @@ public class MoveGeneratorV2Test {
     // Rack: 12(3), +/-(1), 4(2), +/-(1), -(2), 5(2), =(1), 9(2)
     // Expected: 9=12+49-2-50 on col 11 (rows 2..12), rawScore = 112 (hitting 2E at (3,11) & (11,11))
     // =========================================================================
-    private static void testCase2MirrorFlipBingo112(MoveGeneratorV2 generator) {
+    @Test
+    void testCase2MirrorFlipBingo112() {
         System.out.println("\n--- Case 2: +112 x4 Mirror-Flip Bingo ---");
         Board board = new Board();
 
@@ -166,7 +166,8 @@ public class MoveGeneratorV2Test {
     // Rack: 1(1), 5(2), +/-(1), -(2), 16(4), +(2), 3(1), 1(1)
     // Expected: 15+14=6+8-16+31 on col 7 (rows 2..14), rawScore = 133, within 550ms
     // =========================================================================
-    private static void testCase3BalancedTwoEndedBingo133(MoveGeneratorV2 generator) {
+    @Test
+    void testCase3BalancedTwoEndedBingo133() {
         System.out.println("\n--- Case 3 (T7): +133 BINGO Balanced Two-Ended Extension ---");
         Board board = buildT7BaseBoard();
         assertTrue(EquationValidator.isValid(board), "Case 3 initial board must be valid");
@@ -218,7 +219,8 @@ public class MoveGeneratorV2Test {
     // Rack: 1(1), x(2), 9(2), 7(2), 7(2), 4(2) (bag = 0)
     // Expected: 1x15+14=6+8-16+31 placing 1@(0,7) and x@(1,7), rawScore = 84, within 550ms
     // =========================================================================
-    private static void testCase4MultiplicativeIdentity3E84(MoveGeneratorV2 generator) {
+    @Test
+    void testCase4MultiplicativeIdentity3E84() {
         System.out.println("\n--- Case 4 (T23): +84 2-tile 3E Multiplicative Identity ---");
         Board board = buildT7BaseBoard();
         // Complete Col 7: 15+14=6+8-16+31 at rows 2..14
@@ -271,7 +273,8 @@ public class MoveGeneratorV2Test {
                 sanitize(matched.previewText), matched.rawScore, matched.heuristicEquity, elapsedMs);
     }
 
-    private static void testNoExchangeWhenBagBelowFive(MoveGeneratorV2 generator) {
+    @Test
+    void testNoExchangeWhenBagBelowFive() {
         System.out.println("\n--- Case 5: No EXCHANGE when tilesInBag < 5 ---");
         Board board = new Board();
         List<Tile> rack = Arrays.asList(
@@ -467,10 +470,6 @@ public class MoveGeneratorV2Test {
 
     private static String sanitize(String s) {
         return (s == null) ? "" : s.replace("÷", "/").replace("×", "x");
-    }
-
-    private static void assertTrue(boolean cond, String msg) {
-        if (!cond) throw new AssertionError(msg);
     }
 
     private static class BoardSnapshot {

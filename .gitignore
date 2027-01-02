@@ -50,6 +50,10 @@ bin/
 .gradle/
 build/
 
+# Compiled bytecode & TypeScript build info
+*.class
+*.tsbuildinfo
+
 # OS
 .DS_Store
 Thumbs.db

@@ -2,53 +2,57 @@ package com.wachirawit.amath.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * End-to-end integration test for A-Math Studio's embedded Javalin REST API server.
- * Spins up Javalin on an ephemeral port (port = 0), verifies /api/health, /api/bots,
- * CORS headers, game creation against ORCA & ABACUS (bot-first), invalid play -> HTTP 400,
- * pass + MoveCoach + Orca reply telemetry, exchange, and clean shutdown.
+ * JUnit 5 end-to-end integration test suite for A-Math Studio's embedded Javalin REST API server.
  */
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 public class ApiServerTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static ApiServer server;
+    private static String baseUrl;
+    private static HttpClient client;
+    private static String orcaGameId;
 
-    public static void main(String[] args) throws Exception {
-        System.out.println("=== A-Math Studio REST API Server Test Suite ===");
-        ApiServer server = new ApiServer();
+    @BeforeAll
+    static void startServer() {
+        server = new ApiServer();
         server.start(0); // ephemeral port
-        int port = server.getPort();
-        String baseUrl = "http://localhost:" + port;
-        System.out.println("Started Javalin on ephemeral port: " + port);
-
-        HttpClient client = HttpClient.newBuilder()
+        baseUrl = "http://localhost:" + server.getPort();
+        client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
+    }
 
-        try {
-            testHealthAndCors(client, baseUrl);
-            testBotsCatalog(client, baseUrl);
-            String orcaGameId = testCreateGameAgainstOrca(client, baseUrl);
-            testGetGameAndNotFound(client, baseUrl, orcaGameId);
-            testInvalidPlayReturns400AndKeepsRackIntact(client, baseUrl, orcaGameId);
-            testPassTriggersCoachAndOrcaReply(client, baseUrl, orcaGameId);
-            testExchangeTriggersOrcaReply(client, baseUrl, orcaGameId);
-            testBotFirstOpeningTurn(client, baseUrl);
-
-            System.out.println("\nALL API SERVER TESTS PASSED!");
-        } finally {
+    @AfterAll
+    static void stopServer() {
+        if (server != null) {
             server.stop();
-            System.out.println("Javalin server stopped cleanly.");
         }
     }
 
-    private static void testHealthAndCors(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    @Order(1)
+    void testHealthAndCors() throws Exception {
         System.out.println("\n--- Test 1: GET /api/health + CORS ---");
         HttpRequest req = HttpRequest.newBuilder()
                 .uri(URI.create(baseUrl + "/api/health"))
@@ -71,7 +75,9 @@ public class ApiServerTest {
         System.out.println("PASS Test 1: " + resp.body());
     }
 
-    private static void testBotsCatalog(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    @Order(2)
+    void testBotsCatalog() throws Exception {
         System.out.println("\n--- Test 2: GET /api/bots ---");
         HttpResponse<String> resp = sendGet(client, baseUrl + "/api/bots");
         assertTrue(resp.statusCode() == 200, "Expected 200 from /api/bots");
@@ -90,7 +96,9 @@ public class ApiServerTest {
         System.out.println("PASS Test 2: Returned 3 complete bot roster cards.");
     }
 
-    private static String testCreateGameAgainstOrca(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    @Order(3)
+    void testCreateGameAgainstOrca() throws Exception {
         System.out.println("\n--- Test 3: POST /api/games (ORCA, PLAYER first, coachEnabled=true) ---");
         String body = "{\"botProfile\":\"ORCA\",\"firstMover\":\"PLAYER\",\"coachEnabled\":true}";
         HttpResponse<String> resp = sendPost(client, baseUrl + "/api/games", body);
@@ -113,10 +121,13 @@ public class ApiServerTest {
         assertTrue(state.get("unseenCounts").size() >= 25, "Expected full unseenCounts map");
         assertTrue(state.get("winChanceHistory").size() == 1, "Expected initial winChanceHistory point");
         System.out.println("PASS Test 3: Created ORCA game session " + gameId);
-        return gameId;
+        orcaGameId = gameId;
     }
 
-    private static void testGetGameAndNotFound(HttpClient client, String baseUrl, String gameId) throws Exception {
+    @Test
+    @Order(4)
+    void testGetGameAndNotFound() throws Exception {
+        String gameId = orcaGameId;
         System.out.println("\n--- Test 4: GET /api/games/{id} + 404 check ---");
         HttpResponse<String> ok = sendGet(client, baseUrl + "/api/games/" + gameId);
         assertTrue(ok.statusCode() == 200, "Expected 200 for existing gameId");
@@ -128,7 +139,10 @@ public class ApiServerTest {
         System.out.println("PASS Test 4: Existing session fetched (200) and unknown session rejected (404).");
     }
 
-    private static void testInvalidPlayReturns400AndKeepsRackIntact(HttpClient client, String baseUrl, String gameId) throws Exception {
+    @Test
+    @Order(5)
+    void testInvalidPlayReturns400AndKeepsRackIntact() throws Exception {
+        String gameId = orcaGameId;
         System.out.println("\n--- Test 5: POST /api/games/{id}/play (invalid move -> HTTP 400) ---");
         JsonNode before = MAPPER.readTree(sendGet(client, baseUrl + "/api/games/" + gameId).body());
 
@@ -149,7 +163,10 @@ public class ApiServerTest {
         System.out.println("PASS Test 5: Invalid play rejected with HTTP 400 (" + err.get("error").asText() + ").");
     }
 
-    private static void testPassTriggersCoachAndOrcaReply(HttpClient client, String baseUrl, String gameId) throws Exception {
+    @Test
+    @Order(6)
+    void testPassTriggersCoachAndOrcaReply() throws Exception {
+        String gameId = orcaGameId;
         System.out.println("\n--- Test 6: POST /api/games/{id}/pass (Coach + Orca 1.0 reply & telemetry) ---");
         HttpResponse<String> resp = sendPost(client, baseUrl + "/api/games/" + gameId + "/pass", "");
         assertTrue(resp.statusCode() == 200, "Expected 200 from /pass, got " + resp.statusCode());
@@ -171,7 +188,10 @@ public class ApiServerTest {
                 tel.get("label").asText(), tel.get("summary").asText());
     }
 
-    private static void testExchangeTriggersOrcaReply(HttpClient client, String baseUrl, String gameId) throws Exception {
+    @Test
+    @Order(7)
+    void testExchangeTriggersOrcaReply() throws Exception {
+        String gameId = orcaGameId;
         System.out.println("\n--- Test 7: POST /api/games/{id}/exchange ---");
         HttpResponse<String> resp = sendPost(client, baseUrl + "/api/games/" + gameId + "/exchange", "{\"rackIndices\":[0,1]}");
         assertTrue(resp.statusCode() == 200, "Expected 200 from /exchange, got " + resp.statusCode());
@@ -183,7 +203,9 @@ public class ApiServerTest {
         System.out.println("PASS Test 7: Exchange succeeded and Orca replied cleanly.");
     }
 
-    private static void testBotFirstOpeningTurn(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    @Order(8)
+    void testBotFirstOpeningTurn() throws Exception {
         System.out.println("\n--- Test 8: POST /api/games (ABACUS, firstMover=BOT) ---");
         String body = "{\"botProfile\":\"ABACUS\",\"firstMover\":\"BOT\",\"coachEnabled\":false}";
         HttpResponse<String> resp = sendPost(client, baseUrl + "/api/games", body);
@@ -197,6 +219,84 @@ public class ApiServerTest {
                 "Expected 1-Ply Heuristic telemetry mode, got " + state.get("lastBotTelemetry").get("mode").asText());
         System.out.println("PASS Test 8: Abacus 1.0 played opening turn immediately ("
                 + state.get("lastBotTelemetry").get("label").asText() + ").");
+    }
+
+    @Test
+    @Order(9)
+    void testSessionTtlExpirationAndMaxCapEviction() {
+        System.out.println("\n--- Test 9: GameSessionManager TTL expiration & max-session eviction ---");
+        AtomicLong clock = new AtomicLong(1_000_000L);
+        GameSessionManager mgr = new GameSessionManager(60_000L, 2, clock::get, 0L);
+        try {
+            ApiDtos.CreateGameRequest req = new ApiDtos.CreateGameRequest();
+            req.botProfile = "ABACUS";
+            req.firstMover = "PLAYER";
+            req.coachEnabled = false;
+
+            String g1 = mgr.createGame(req).gameId;
+            clock.addAndGet(10_000L);
+            String g2 = mgr.createGame(req).gameId;
+            assertEquals(2, mgr.getActiveSessionCount(), "Expected 2 active sessions");
+
+            // Touch g1 so g2 becomes least-recently-used, then create g3 -> g2 should be evicted
+            clock.addAndGet(5_000L);
+            mgr.getGameState(g1);
+            clock.addAndGet(5_000L);
+            String g3 = mgr.createGame(req).gameId;
+            assertEquals(2, mgr.getActiveSessionCount(), "Max session cap (2) must be enforced");
+            assertThrows(GameSessionManager.SessionNotFoundException.class, () -> mgr.getGameState(g2),
+                    "Least-recently-used session g2 should have been evicted");
+            assertEquals(g1, mgr.getGameState(g1).gameId, "Recently accessed session g1 must still exist");
+            assertEquals(g3, mgr.getGameState(g3).gameId, "Newly created session g3 must exist");
+
+            // Advance past 60s TTL -> g1 and g3 expire
+            clock.addAndGet(65_000L);
+            assertThrows(GameSessionManager.SessionNotFoundException.class, () -> mgr.getGameState(g1),
+                    "Expired session g1 must be rejected on access");
+            int evicted = mgr.evictExpiredSessions();
+            assertEquals(1, evicted, "Remaining expired session g3 must be evicted");
+            assertEquals(0, mgr.getActiveSessionCount(), "Active session count must drop to 0 after TTL eviction");
+            System.out.println("PASS Test 9: Session TTL expiration and LRU max-cap eviction verified.");
+        } finally {
+            mgr.shutdown();
+        }
+    }
+
+    @Test
+    @Order(10)
+    void testCustomAllowedOriginsCors() throws Exception {
+        System.out.println("\n--- Test 10: ALLOWED_ORIGINS parsing & custom CORS enforcement ---");
+        List<String> parsed = ApiServer.resolveAllowedOrigins(" https://amath.example.com , https://studio.example.org , ");
+        assertEquals(List.of("https://amath.example.com", "https://studio.example.org"), parsed);
+        assertEquals(List.of("http://localhost:5173", "http://localhost:3000"), ApiServer.resolveAllowedOrigins("  "));
+
+        ApiServer customServer = new ApiServer(new GameSessionManager(), server.getPuzzleService(), parsed);
+        try {
+            customServer.start(0);
+            String customBase = "http://localhost:" + customServer.getPort();
+
+            HttpRequest allowedReq = HttpRequest.newBuilder()
+                    .uri(URI.create(customBase + "/api/health"))
+                    .header("Origin", "https://amath.example.com")
+                    .GET()
+                    .build();
+            HttpResponse<String> allowedResp = client.send(allowedReq, HttpResponse.BodyHandlers.ofString());
+            assertEquals(200, allowedResp.statusCode());
+            assertEquals("https://amath.example.com",
+                    allowedResp.headers().firstValue("access-control-allow-origin").orElse(""));
+
+            HttpRequest blockedReq = HttpRequest.newBuilder()
+                    .uri(URI.create(customBase + "/api/health"))
+                    .header("Origin", "https://untrusted.example.net")
+                    .GET()
+                    .build();
+            HttpResponse<String> blockedResp = client.send(blockedReq, HttpResponse.BodyHandlers.ofString());
+            assertTrue(blockedResp.headers().firstValue("access-control-allow-origin").isEmpty(),
+                    "Disallowed origin must not receive access-control-allow-origin header");
+            System.out.println("PASS Test 10: Custom ALLOWED_ORIGINS CORS allow/block verified.");
+        } finally {
+            customServer.stop();
+        }
     }
 
     private static HttpResponse<String> sendGet(HttpClient client, String url) throws Exception {
@@ -214,9 +314,5 @@ public class ApiServerTest {
                 .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
                 .build();
         return client.send(req, HttpResponse.BodyHandlers.ofString());
-    }
-
-    private static void assertTrue(boolean cond, String msg) {
-        if (!cond) throw new AssertionError(msg);
     }
 }

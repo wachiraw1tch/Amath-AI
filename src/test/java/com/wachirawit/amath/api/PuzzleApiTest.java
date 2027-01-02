@@ -2,6 +2,9 @@ package com.wachirawit.amath.api;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -10,47 +13,37 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.*;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 /**
- * End-to-end integration tests for A-Math Studio Puzzle Trainer REST API.
- * Verifies data/puzzles.jsonl loading, GET /api/puzzles, GET /api/puzzles/{id} (no solution leak),
- * POST /api/puzzles/{id}/hint (Level 1 & Level 2), and POST /api/puzzles/{id}/attempt
- * (invalid -> HTTP 400, valid non-optimal -> CLOSE/WRONG, exact solution -> SOLVED, ANTI_TRAP check).
+ * JUnit 5 end-to-end integration tests for A-Math Studio Puzzle Trainer REST API.
  */
 public class PuzzleApiTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static ApiServer server;
+    private static String baseUrl;
+    private static HttpClient client;
 
-    public static void main(String[] args) throws Exception {
-        System.out.println("=== A-Math Studio Puzzle Trainer API Test Suite ===");
-        ApiServer server = new ApiServer();
+    @BeforeAll
+    static void startServer() {
+        server = new ApiServer();
         server.start(0);
-        int port = server.getPort();
-        String baseUrl = "http://localhost:" + port;
-        System.out.println("Started Javalin on ephemeral port: " + port);
-
-        HttpClient client = HttpClient.newBuilder()
+        baseUrl = "http://localhost:" + server.getPort();
+        client = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(5))
                 .build();
+    }
 
-        try {
-            testListPuzzlesAndCategories(client, baseUrl);
-            testGetPuzzleDetailNoSolutionLeak(client, baseUrl);
-            testHintsLevel1AndLevel2(client, baseUrl);
-            testInvalidAttemptReturns400(client, baseUrl);
-            testMissedBingoReturnsNonSolvedNoLeak(client, baseUrl);
-            testSolveHiddenBingoExact(client, baseUrl);
-            testAntiTrapDetectsTrapMove(client, baseUrl);
-            testSolveAntiTrapExact(client, baseUrl);
-            testHardBingoCurationAndTags(client, baseUrl);
-
-            System.out.println("\nALL PUZZLE API TESTS PASSED!");
-        } finally {
+    @AfterAll
+    static void stopServer() {
+        if (server != null) {
             server.stop();
-            System.out.println("Javalin server stopped cleanly.");
         }
     }
 
-    private static void testListPuzzlesAndCategories(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    void testListPuzzlesAndCategories() throws Exception {
         System.out.println("\n--- Test 1: GET /api/puzzles + Category Filtering ---");
         HttpResponse<String> resp = sendGet(client, baseUrl + "/api/puzzles");
         assertTrue(resp.statusCode() == 200, "Expected 200 from /api/puzzles, got " + resp.statusCode());
@@ -82,7 +75,8 @@ public class PuzzleApiTest {
         System.out.println("PASS Test 1: Loaded " + arr.size() + " puzzles across 4 categories.");
     }
 
-    private static void testGetPuzzleDetailNoSolutionLeak(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    void testGetPuzzleDetailNoSolutionLeak() throws Exception {
         System.out.println("\n--- Test 2: GET /api/puzzles/PZ-00004 (no solution leak) + 404 ---");
         HttpResponse<String> resp = sendGet(client, baseUrl + "/api/puzzles/PZ-00004");
         assertTrue(resp.statusCode() == 200, "Expected 200 for PZ-00004");
@@ -109,7 +103,8 @@ public class PuzzleApiTest {
         System.out.println("PASS Test 2: Puzzle detail loaded cleanly without leaking solution.");
     }
 
-    private static void testHintsLevel1AndLevel2(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    void testHintsLevel1AndLevel2() throws Exception {
         System.out.println("\n--- Test 3: POST /api/puzzles/PZ-00004/hint (Level 1 & Level 2) ---");
         HttpResponse<String> r1 = sendPost(client, baseUrl + "/api/puzzles/PZ-00004/hint", "{\"level\":1}");
         assertTrue(r1.statusCode() == 200, "Expected 200 for level 1 hint");
@@ -132,7 +127,8 @@ public class PuzzleApiTest {
                 + "' | Level 2 = '" + h2.get("bestMoveSummary").asText() + "'");
     }
 
-    private static void testInvalidAttemptReturns400(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    void testInvalidAttemptReturns400() throws Exception {
         System.out.println("\n--- Test 4: POST /api/puzzles/PZ-00004/attempt (invalid -> HTTP 400) ---");
         // Disconnected single tile at (0, 14) -> illegal placement
         String badBody = "{\"placements\":[{\"row\":0,\"col\":14,\"rackIndex\":0}]}";
@@ -149,7 +145,8 @@ public class PuzzleApiTest {
         System.out.println("PASS Test 4: Disconnected placement & invalid equation both rejected with HTTP 400.");
     }
 
-    private static void testMissedBingoReturnsNonSolvedNoLeak(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    void testMissedBingoReturnsNonSolvedNoLeak() throws Exception {
         System.out.println("\n--- Test 5a: POST /api/puzzles/PZ-00004/attempt (valid short move -> non-SOLVED, no leak) ---");
         // Valid 4-tile equation on Row 13: 6 = 3 x 2 (misses the 8-tile Bingo!)
         String shortPayload = "{\"placements\":["
@@ -171,7 +168,8 @@ public class PuzzleApiTest {
                 + " pts) -> " + res.get("feedback").asText());
     }
 
-    private static void testSolveHiddenBingoExact(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    void testSolveHiddenBingoExact() throws Exception {
         System.out.println("\n--- Test 5: POST /api/puzzles/PZ-00004/attempt (exact 8-tile BINGO -> SOLVED) ---");
         // PZ-00004 rack: 0:"3", 1:"2", 2:"=", 3:"x/÷", 4:"x", 5:"2", 6:"x/÷", 7:"2"
         // Solution on Row 13 (anchored to "6" at (13,1)): 6 x 2 = 3 x 2 x 2
@@ -202,7 +200,8 @@ public class PuzzleApiTest {
                 + " +" + res.get("playerScore").asInt() + " pts) -> " + res.get("feedback").asText());
     }
 
-    private static void testAntiTrapDetectsTrapMove(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    void testAntiTrapDetectsTrapMove() throws Exception {
         System.out.println("\n--- Test 6a: POST /api/puzzles/PZ-00013/attempt (greedy trap move -> TRAP) ---");
         // PZ-00013 rack: 0:"=", 1:"=", 2:"2", 3:"6", 4:"-", 5:"BLANK", 6:"BLANK", 7:"9"
         // Trap move on Col 0: 8 = 26 - 9 - 9 (uses both BLANKs, hits 3E at (14,0) for 40 pts, terrible equity -8.5!)
@@ -226,7 +225,8 @@ public class PuzzleApiTest {
         System.out.println("PASS Test 6a: Greedy 40-pt double-blank trap detected -> " + res.get("feedback").asText());
     }
 
-    private static void testSolveAntiTrapExact(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    void testSolveAntiTrapExact() throws Exception {
         System.out.println("\n--- Test 6: POST /api/puzzles/PZ-00013/attempt (ANTI_TRAP exact -> SOLVED) ---");
         // PZ-00013 rack: 0:"=", 1:"=", 2:"2", 3:"6", 4:"-", 5:"BLANK", 6:"BLANK", 7:"9"
         // Solution on Col 0 (anchored to BLANK="8" at (7,0)): 8 - 2 = 6
@@ -248,7 +248,8 @@ public class PuzzleApiTest {
                 + " +" + res.get("playerScore").asInt() + " pts) -> " + res.get("feedback").asText());
     }
 
-    private static void testHardBingoCurationAndTags(HttpClient client, String baseUrl) throws Exception {
+    @Test
+    void testHardBingoCurationAndTags() throws Exception {
         System.out.println("\n--- Test 7: HARD_BINGO Virtual Category, 0-Blank Subset & hardTags Reveal ---");
         HttpResponse<String> countsResp = sendGet(client, baseUrl + "/api/puzzles/counts");
         assertTrue(countsResp.statusCode() == 200, "Expected 200 from /api/puzzles/counts");
@@ -332,9 +333,5 @@ public class PuzzleApiTest {
                 .POST(HttpRequest.BodyPublishers.ofString(jsonBody))
                 .build();
         return client.send(req, HttpResponse.BodyHandlers.ofString());
-    }
-
-    private static void assertTrue(boolean cond, String msg) {
-        if (!cond) throw new AssertionError(msg);
     }
 }

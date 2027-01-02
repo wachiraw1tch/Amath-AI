@@ -4,8 +4,8 @@ plugins {
     id 'org.openjfx.javafxplugin' version '0.0.13'
 }
 
-group = 'no'
-version = '1.0-SNAPSHOT'
+group = 'com.wachirawit.amath'
+version = '2.0.0'
 
 repositories {
     mavenCentral()
@@ -43,8 +43,28 @@ tasks.register('runApi', JavaExec) {
     if (System.getenv('PORT') != null) {
         environment 'PORT', System.getenv('PORT')
     }
+    if (System.getenv('ALLOWED_ORIGINS') != null) {
+        environment 'ALLOWED_ORIGINS', System.getenv('ALLOWED_ORIGINS')
+    }
+}
+
+tasks.register('stageApi', Sync) {
+    group = 'distribution'
+    description = 'Stages compiled API classes and runtime dependencies for containerized deployment'
+    dependsOn tasks.named('classes')
+    into layout.buildDirectory.dir('api-stage')
+    from(sourceSets.main.output) {
+        into 'classes'
+    }
+    from(configurations.runtimeClasspath) {
+        into 'libs'
+    }
 }
 
 test {
     useJUnitPlatform()
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+        exceptionFormat = 'full'
+    }
 }

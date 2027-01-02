@@ -6,10 +6,15 @@ import com.wachirawit.amath.model.Board;
 import com.wachirawit.amath.model.Tile;
 import com.wachirawit.amath.ui.GameController.PlacementRecord;
 
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
 import java.util.*;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
 /**
- * Unit tests for Orca 1.0 (OrcaBot):
+ * JUnit 5 unit tests for Orca 1.0 (OrcaBot):
  * 1. Legal move generation, live Board/Rack immutability on chooseCandidate, and latency <= 400 ms.
  * 2. Behavioral check: prefers defensive non-3E-exposing move over risky 3E-exposing move of equal/similar 1-ply value.
  * 3. Endgame delegation: reuses EndgameSolver cleanly when tilesInBag == 0.
@@ -17,27 +22,24 @@ import java.util.*;
 public class OrcaBotTest {
 
     private static final double MAX_ALLOWED_MS = 400.0;
+    private static MoveGeneratorV2 generator;
+    private static MoveEvaluatorV2 evaluator;
 
-    public static void main(String[] args) {
-        System.out.println("=== Orca 1.0 (OrcaBot) Test Suite ===");
-        MoveGeneratorV2 generator = new MoveGeneratorV2();
+    @BeforeAll
+    static void setUp() {
+        generator = new MoveGeneratorV2();
         WinProbEvaluator ml = WinProbEvaluator.loadDefault();
-        MoveEvaluatorV2 evaluator = new MoveEvaluatorV2(
+        evaluator = new MoveEvaluatorV2(
                 ml, MoveEvaluatorV2.DEFAULT_TOP_K_PLAY, MoveEvaluatorV2.DEFAULT_TOP_K_EXCHANGE
         );
-
-        testLegalMoveImmutabilityAndLatency(generator, evaluator);
-        testDefensivePreferenceOverRisky3EExposure(generator, evaluator);
-        testEndgameDelegation(generator, evaluator);
-
-        System.out.println("\nALL ORCA BOT TESTS PASSED!");
     }
 
     /**
      * Test 1: Legal move generation, zero mutation on chooseCandidate, clean makeMove application,
      * and total turn latency <= 400 ms.
      */
-    private static void testLegalMoveImmutabilityAndLatency(MoveGeneratorV2 generator, MoveEvaluatorV2 evaluator) {
+    @Test
+    void testLegalMoveImmutabilityAndLatency() {
         System.out.println("\n--- Test 1: Legal Move, Board/Rack Immutability & Latency (<= 400ms) ---");
         Board board = buildMidgameBoard();
         assertTrue(EquationValidator.isValid(board), "Test 1 initial board must be valid");
@@ -88,7 +90,8 @@ public class OrcaBotTest {
      *   - Safe left extension 0+ at (7,5)-(7,6) scores +19 raw with ZERO exposed 3E/2E!
      * Leading 240 vs 200 with bag = 25, Orca must choose a move with 0 exposed 3E squares.
      */
-    private static void testDefensivePreferenceOverRisky3EExposure(MoveGeneratorV2 generator, MoveEvaluatorV2 evaluator) {
+    @Test
+    void testDefensivePreferenceOverRisky3EExposure() {
         System.out.println("\n--- Test 2: Behavioral Check (Avoids Risky 3E Exposure When Leading) ---");
         Board board = new Board();
         placeHorizontal(board, 7, 7, new Tile[]{
@@ -137,7 +140,8 @@ public class OrcaBotTest {
     /**
      * Test 3: Endgame (bag == 0) delegates cleanly to EndgameSolver and finds the optimal blocking line.
      */
-    private static void testEndgameDelegation(MoveGeneratorV2 generator, MoveEvaluatorV2 evaluator) {
+    @Test
+    void testEndgameDelegation() {
         System.out.println("\n--- Test 3: Orca EndgameSolver Delegation (bag == 0) ---");
         Board board = new Board();
         placeHorizontal(board, 7, 7, new Tile[]{
@@ -211,10 +215,6 @@ public class OrcaBotTest {
     private static Tile num(String face, int score) { return new Tile(Tile.Type.NUMBER, face, score); }
     private static Tile op(String face, int score) { return new Tile(Tile.Type.OPERATOR, face, score); }
     private static Tile eq() { return new Tile(Tile.Type.EQUALS, "=", 1); }
-
-    private static void assertTrue(boolean cond, String msg) {
-        if (!cond) throw new AssertionError(msg);
-    }
 
     private static class BoardSnapshot {
         final Tile[][] tiles = new Tile[15][15];

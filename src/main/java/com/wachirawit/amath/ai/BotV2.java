@@ -1,12 +1,16 @@
 package com.wachirawit.amath.ai;
 
 import com.wachirawit.amath.model.Board;
+import com.wachirawit.amath.model.CellType;
 import com.wachirawit.amath.model.Tile;
 import com.wachirawit.amath.ui.GameController.PlacementRecord;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Taipan 2.0 (class name BotV2 kept for backward compatibility):
@@ -54,7 +58,19 @@ public class BotV2 extends BaseBot {
         this.generator = generator;
         this.evaluator = evaluator;
         this.endgameSolver = new EndgameSolver(this.generator);
-        this.simmer = new MonteCarloSimmer(this.generator, this.evaluator.getWinProbEvaluator());
+        // Taipan 2.0 searches Top-6 close candidates across up to 48 CRN 3-ply rollouts
+        this.simmer = new MonteCarloSimmer(
+                this.generator,
+                this.evaluator.getWinProbEvaluator(),
+                6,
+                48,
+                MonteCarloSimmer.DEFAULT_TIME_BUDGET_MS,
+                15L,
+                3.0,
+                0.0,
+                MonteCarloSimmer.DEFAULT_CVAR_TAIL_FRACTION,
+                true
+        );
         this.verboseLogging = verboseLogging;
     }
 
@@ -161,11 +177,32 @@ public class BotV2 extends BaseBot {
         }
 
         long t0 = System.nanoTime();
-        List<MoveCandidate> generated = generator.generateCandidates(board, rack, tilesInBag, timeBudgetMs);
+        List<MoveCandidate> generated = new ArrayList<>(generator.generateCandidates(board, rack, tilesInBag, timeBudgetMs));
+        if (tilesInBag >= 8) {
+            ensureSmartExchangeCandidates(generated, rack, tilesInBag);
+        }
         List<MoveCandidate> ranked = evaluator.evaluateAndRank(
                 generated, board, actorIsFirst, turnNum, tilesInBag, myScore, oppScore
         );
         double elapsedMs = (System.nanoTime() - t0) / 1_000_000.0;
+
+        // Taipan 2.0 Hybrid Prior: blends LightGBM WinProb with smooth continuous heuristicEquity
+        // and tactical 3E/2E board control (eliminates LightGBM tree-bin quantization noise)
+        IdentityHashMap<MoveCandidate, Double> taipanPriors = computeTaipanHybridPriors(
+                ranked, board, tilesInBag, myScore - oppScore
+        );
+        if (tilesInBag > 0 && !taipanPriors.isEmpty()) {
+            ranked = new ArrayList<>(ranked);
+            ranked.sort((a, b) -> {
+                double pa = taipanPriors.getOrDefault(a, a.winProb);
+                double pb = taipanPriors.getOrDefault(b, b.winProb);
+                int cmp = Double.compare(pb, pa);
+                if (cmp != 0) return cmp;
+                cmp = Double.compare(b.heuristicEquity, a.heuristicEquity);
+                if (cmp != 0) return cmp;
+                return Integer.compare(b.rawScore, a.rawScore);
+            });
+        }
 
         this.lastRankedCandidates = Collections.unmodifiableList(new ArrayList<>(ranked));
 
@@ -195,10 +232,13 @@ public class BotV2 extends BaseBot {
             }
         }
 
-        // 2-Ply Monte Carlo Simming refinement when tilesInBag > 0 and enabled
+        // 2-Ply / 3-Ply CRN Monte Carlo Simming refinement when tilesInBag > 0 and enabled
         if (tilesInBag > 0 && enableSimming && ranked.size() > 1) {
+            int scoreDiffNow = myScore - oppScore;
+            double cvarW = (scoreDiffNow >= 30) ? 0.18 : ((scoreDiffNow >= 15) ? 0.10 : 0.0);
             MonteCarloSimmer.Result sim = simmer.simulate(
-                    ranked, board, rack, tilesInBag, actorIsFirst, turnNum, myScore, oppScore
+                    ranked, board, rack, tilesInBag, actorIsFirst, turnNum, myScore, oppScore,
+                    MonteCarloSimmer.DEFAULT_TIME_BUDGET_MS, cvarW, taipanPriors, true
             );
             this.lastSimResult = sim;
             this.lastSimTimeMs = sim.elapsedMs;
@@ -227,6 +267,187 @@ public class BotV2 extends BaseBot {
         }
 
         return applyChosenCandidate(board, rack, chosen);
+    }
+
+    /**
+     * Computes Taipan 2.0's hybrid 1-ply prior WinProb by blending LightGBM WinProb with
+     * smooth continuous heuristicEquity + balanced 3E/2E tactical awareness (claim/close/expose).
+     * Never mutates liveBoard or MoveCandidate.winProb.
+     */
+    private static IdentityHashMap<MoveCandidate, Double> computeTaipanHybridPriors(
+            List<MoveCandidate> ranked, Board liveBoard, int tilesInBag, int scoreDiff) {
+        IdentityHashMap<MoveCandidate, Double> priors = new IdentityHashMap<>(ranked.size() * 2);
+        if (ranked.isEmpty() || liveBoard == null || tilesInBag <= 0) {
+            return priors;
+        }
+
+        Board work = liveBoard.copy();
+        int[] baseSummary = FeatureExtractor.scanBoardSummary(work);
+        double phaseScale = 44.0 + 0.58 * Math.max(0, tilesInBag);
+        double leadDefenseScale = (scoreDiff >= 45) ? 1.25 : ((scoreDiff <= -45) ? 0.65 : 1.0);
+
+        int bestPlayRaw = 0;
+        double bestPlayEq = -999.0;
+        for (MoveCandidate c : ranked) {
+            if (c.actionType == MoveCandidate.ACTION_PLAY) {
+                if (c.rawScore > bestPlayRaw) bestPlayRaw = c.rawScore;
+                if (c.heuristicEquity > bestPlayEq) bestPlayEq = c.heuristicEquity;
+            }
+        }
+
+        for (MoveCandidate c : ranked) {
+            double mlWp = (c.winProb >= 0.0)
+                    ? c.winProb
+                    : (1.0 / (1.0 + Math.exp(-(scoreDiff + c.rawScore) / 85.0)));
+
+            // Smooth continuous equity probability (removes LightGBM step-bin quantization noise)
+            double eqSpread = scoreDiff + c.heuristicEquity;
+            double eqWp = 1.0 / (1.0 + Math.exp(-eqSpread / phaseScale));
+            double hybrid = 0.25 * mlWp + 0.75 * eqWp;
+
+            if (c.actionType == MoveCandidate.ACTION_PLAY && !c.placements.isEmpty()) {
+                int claimed3e = 0, claimed2e = 0;
+                for (PlacementRecord p : c.placements) {
+                    CellType ct = work.getCellType(p.row, p.col);
+                    if (ct == CellType.TRIPLE_EQUATIONS) claimed3e++;
+                    else if (ct == CellType.DOUBLE_EQUATIONS) claimed2e++;
+                }
+
+                // Temporarily place to measure exact 3E/2E delta
+                for (int i = 0; i < c.placements.size(); i++) {
+                    PlacementRecord p = c.placements.get(i);
+                    Tile clone = new Tile(p.tile.getType(), p.tile.getFaceValue(), p.tile.getScore());
+                    clone.setChosenValue(c.chosenValues.get(i));
+                    work.placeTile(p.row, p.col, clone);
+                }
+                int[] exposed;
+                int[] afterSummary;
+                try {
+                    exposed = FeatureExtractor.countExposedMultipliers(work, c.placements);
+                    afterSummary = FeatureExtractor.scanBoardSummary(work);
+                } finally {
+                    for (PlacementRecord p : c.placements) {
+                        work.placeTile(p.row, p.col, null);
+                    }
+                }
+
+                int closed3e = Math.max(0, baseSummary[1] - afterSummary[1]);
+                int closed2e = Math.max(0, baseSummary[2] - afterSummary[2]);
+
+                // Reward claiming/closing 3E & 2E multipliers; convert leads cleanly without
+                // sacrificing firepower when tied or trailing
+                double delta = 0.0;
+                delta += claimed3e * 0.010 + claimed2e * 0.003;
+                delta += closed3e * 0.008 + closed2e * 0.002;
+                if (scoreDiff >= 35) {
+                    delta -= (exposed[0] * 0.020 + exposed[1] * 0.005);
+                } else if (scoreDiff >= 15) {
+                    delta -= (exposed[0] * 0.012 + exposed[1] * 0.003);
+                }
+
+                // Pre-endgame (1 <= bag <= 14): shed high-point dead tiles to avoid 2x rack-out penalty
+                // and prefer racing into an exact EndgameSolver win when ahead
+                if (tilesInBag <= 14) {
+                    int leavePts = 0;
+                    for (Tile lt : c.leaveRack) leavePts += lt.getScore();
+                    double preEndgameWeight = (15.0 - tilesInBag) / 14.0;
+                    delta -= (leavePts * 0.0014) * preEndgameWeight;
+                    if (scoreDiff >= 0 && c.placements.size() >= 4 && exposed[0] == 0) {
+                        delta += 0.006 * preEndgameWeight;
+                    }
+                }
+
+                hybrid += delta;
+            } else if (c.actionType == MoveCandidate.ACTION_EXCHANGE) {
+                // Only penalize exchanging when a 3E lane is already open on the board
+                if (baseSummary[1] > 0) {
+                    hybrid -= baseSummary[1] * 0.015 * leadDefenseScale;
+                }
+            }
+
+            priors.put(c, Math.max(0.001, Math.min(0.999, hybrid)));
+        }
+
+        return priors;
+    }
+
+    /**
+     * When tilesInBag >= 8, guarantees at least the top 1-2 smart EXCHANGE candidates
+     * (preserving synergy core: BLANK, '=', balanced flexible digits/ops) are available
+     * to compete head-to-head inside MoveEvaluatorV2 and MonteCarloSimmer.
+     */
+    private static void ensureSmartExchangeCandidates(List<MoveCandidate> generated, List<Tile> rack, int tilesInBag) {
+        if (rack == null || rack.isEmpty() || tilesInBag < 8) return;
+
+        int existingExchanges = 0;
+        Set<Integer> seenMasks = new HashSet<>();
+        for (MoveCandidate c : generated) {
+            if (c.actionType == MoveCandidate.ACTION_EXCHANGE && !c.swappedIndices.isEmpty()) {
+                existingExchanges++;
+                int mask = 0;
+                for (int idx : c.swappedIndices) mask |= (1 << idx);
+                seenMasks.add(mask);
+            }
+        }
+        if (existingExchanges >= 2) return;
+
+        // Smart Exchange A: keep BLANK + up to 1 '=' + up to 1 balanced op (+/-, +, -) + up to 1 small digit (0..4)
+        boolean[] keepA = new boolean[rack.size()];
+        int eqKept = 0, opKept = 0, digKept = 0;
+        for (int i = 0; i < rack.size(); i++) {
+            Tile t = rack.get(i);
+            String f = t.getFaceValue();
+            if (t.getType() == Tile.Type.BLANK || f.isEmpty()) {
+                keepA[i] = true;
+            } else if (t.getType() == Tile.Type.EQUALS && eqKept < 1) {
+                keepA[i] = true; eqKept++;
+            } else if (("+/-".equals(f) || "+".equals(f) || "-".equals(f)) && opKept < 1) {
+                keepA[i] = true; opKept++;
+            } else if (t.getType() == Tile.Type.NUMBER && f.length() == 1 && f.charAt(0) <= '4' && digKept < 1) {
+                keepA[i] = true; digKept++;
+            }
+        }
+        addSyntheticExchange(generated, rack, keepA, "SMART-SYNERGY", seenMasks);
+
+        // Smart Exchange B: keep BLANK + up to 1 '=' only (aggressive redraw)
+        boolean[] keepB = new boolean[rack.size()];
+        int eqKeptB = 0;
+        for (int i = 0; i < rack.size(); i++) {
+            Tile t = rack.get(i);
+            String f = t.getFaceValue();
+            if (t.getType() == Tile.Type.BLANK || f.isEmpty()) {
+                keepB[i] = true;
+            } else if (t.getType() == Tile.Type.EQUALS && eqKeptB < 1) {
+                keepB[i] = true; eqKeptB++;
+            }
+        }
+        addSyntheticExchange(generated, rack, keepB, "SMART-DIG", seenMasks);
+    }
+
+    private static void addSyntheticExchange(List<MoveCandidate> generated, List<Tile> rack,
+                                             boolean[] keepMask, String tag, Set<Integer> seenMasks) {
+        List<Integer> swapIdxs = new ArrayList<>();
+        List<Tile> swapped = new ArrayList<>();
+        List<Tile> leave = new ArrayList<>();
+        int mask = 0;
+        for (int i = 0; i < rack.size(); i++) {
+            if (!keepMask[i]) {
+                swapIdxs.add(i);
+                swapped.add(rack.get(i));
+                mask |= (1 << i);
+            } else {
+                leave.add(rack.get(i));
+            }
+        }
+        if (swapIdxs.isEmpty() || !seenMasks.add(mask)) return;
+
+        double eq = Math.min(10.0, swapIdxs.size() * 1.25);
+        for (Tile t : leave) {
+            if (t.getType() == Tile.Type.BLANK || t.getFaceValue().isEmpty()) eq += 18.0;
+            else if (t.getType() == Tile.Type.EQUALS) eq += 6.0;
+            else eq += 2.0;
+        }
+        generated.add(MoveCandidate.exchange(swapIdxs, swapped, leave, eq, "EXCHANGE(" + tag + ") " + swapIdxs.size()));
     }
 
     private List<PlacementRecord> applyChosenCandidate(Board board, List<Tile> rack, MoveCandidate chosen) {

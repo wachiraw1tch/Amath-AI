@@ -10,13 +10,22 @@ import com.wachirawit.amath.ui.GameController;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
 
 /**
  * Thread-safe manager for active A-Math web sessions.
  * Each session owns an isolated GameController instance guarded by per-session synchronization
  * so concurrent HTTP requests never corrupt board or rack state.
+ * Sessions expire automatically after inactivity (default: 60 minutes) and are bounded by a max cap.
  */
 public class GameSessionManager {
+
+    public static final long DEFAULT_SESSION_TTL_MS = TimeUnit.MINUTES.toMillis(60);
+    public static final long DEFAULT_CLEANUP_INTERVAL_MS = TimeUnit.MINUTES.toMillis(5);
+    public static final int DEFAULT_MAX_SESSIONS = 1_000;
 
     private static final Set<String> VALID_BLANK_SYMBOLS = buildValidBlankSymbols();
 
@@ -42,30 +51,77 @@ public class GameSessionManager {
         public final String gameId;
         public final GameController controller;
         public final long createdAtMs;
+        public volatile long lastAccessedAtMs;
 
-        GameSession(String gameId, GameController controller) {
+        GameSession(String gameId, GameController controller, long nowMs) {
             this.gameId = gameId;
             this.controller = controller;
-            this.createdAtMs = System.currentTimeMillis();
+            this.createdAtMs = nowMs;
+            this.lastAccessedAtMs = nowMs;
+        }
+
+        void touch(long nowMs) {
+            this.lastAccessedAtMs = nowMs;
         }
     }
 
     private final ConcurrentHashMap<String, GameSession> sessions = new ConcurrentHashMap<>();
+    private final long sessionTtlMs;
+    private final int maxSessions;
+    private final LongSupplier clockMs;
+    private final ScheduledExecutorService cleanupExecutor;
+
+    public GameSessionManager() {
+        this(DEFAULT_SESSION_TTL_MS, DEFAULT_MAX_SESSIONS, System::currentTimeMillis, DEFAULT_CLEANUP_INTERVAL_MS);
+    }
+
+    public GameSessionManager(long sessionTtlMs, int maxSessions, LongSupplier clockMs, long cleanupIntervalMs) {
+        if (sessionTtlMs <= 0) {
+            throw new IllegalArgumentException("sessionTtlMs must be positive");
+        }
+        if (maxSessions <= 0) {
+            throw new IllegalArgumentException("maxSessions must be positive");
+        }
+        this.sessionTtlMs = sessionTtlMs;
+        this.maxSessions = maxSessions;
+        this.clockMs = (clockMs != null) ? clockMs : System::currentTimeMillis;
+
+        if (cleanupIntervalMs > 0) {
+            this.cleanupExecutor = Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "amath-session-reaper");
+                t.setDaemon(true);
+                return t;
+            });
+            this.cleanupExecutor.scheduleAtFixedRate(
+                    this::evictExpiredSessions,
+                    cleanupIntervalMs,
+                    cleanupIntervalMs,
+                    TimeUnit.MILLISECONDS
+            );
+        } else {
+            this.cleanupExecutor = null;
+        }
+    }
 
     public GameStateResponse createGame(CreateGameRequest req) {
         BotProfile profile = parseBotProfile(req != null ? req.botProfile : null);
         GameController.FirstMover firstMover = parseFirstMover(req != null ? req.firstMover : null);
         boolean coachEnabled = (req == null || req.coachEnabled == null) ? true : req.coachEnabled;
 
+        evictExpiredSessions();
+        enforceMaxSessionCap();
+
+        long nowMs = clockMs.getAsLong();
         String gameId = UUID.randomUUID().toString();
         GameController controller = new GameController(profile, firstMover, coachEnabled);
-        GameSession session = new GameSession(gameId, controller);
+        GameSession session = new GameSession(gameId, controller, nowMs);
 
         synchronized (session) {
             // If firstMover resolves to BOT, immediately execute the bot's opening turn
             if (!controller.isPlayerTurn() && !controller.isGameOver()) {
                 controller.executeBotTurn();
             }
+            session.touch(clockMs.getAsLong());
             sessions.put(gameId, session);
             return buildStateResponse(session);
         }
@@ -210,6 +266,50 @@ public class GameSessionManager {
         return sessions.size();
     }
 
+    public int evictExpiredSessions() {
+        long nowMs = clockMs.getAsLong();
+        int removed = 0;
+        for (Map.Entry<String, GameSession> entry : sessions.entrySet()) {
+            GameSession s = entry.getValue();
+            if (isExpired(s, nowMs)) {
+                if (sessions.remove(entry.getKey(), s)) {
+                    removed++;
+                }
+            }
+        }
+        return removed;
+    }
+
+    public void shutdown() {
+        if (cleanupExecutor != null) {
+            cleanupExecutor.shutdownNow();
+        }
+    }
+
+    private void enforceMaxSessionCap() {
+        while (sessions.size() >= maxSessions) {
+            String oldestKey = null;
+            GameSession oldestSession = null;
+            long oldestAccess = Long.MAX_VALUE;
+            for (Map.Entry<String, GameSession> entry : sessions.entrySet()) {
+                long accessed = entry.getValue().lastAccessedAtMs;
+                if (accessed < oldestAccess) {
+                    oldestAccess = accessed;
+                    oldestKey = entry.getKey();
+                    oldestSession = entry.getValue();
+                }
+            }
+            if (oldestKey == null) {
+                break;
+            }
+            sessions.remove(oldestKey, oldestSession);
+        }
+    }
+
+    private boolean isExpired(GameSession session, long nowMs) {
+        return (nowMs - session.lastAccessedAtMs) >= sessionTtlMs;
+    }
+
     private void runCoachAndBotReply(GameController controller) {
         MoveCoach.TurnSnapshot snap = controller.consumePendingCoachSnapshot();
         if (controller.isCoachEnabled() && snap != null) {
@@ -229,6 +329,15 @@ public class GameSessionManager {
         if (s == null) {
             throw new SessionNotFoundException("Game session not found: " + gameId, "ไม่พบห้องเกม: " + gameId);
         }
+        long nowMs = clockMs.getAsLong();
+        if (isExpired(s, nowMs)) {
+            sessions.remove(gameId, s);
+            throw new SessionNotFoundException(
+                    "Game session expired due to inactivity: " + gameId,
+                    "ห้องเกมหมดอายุเนื่องจากไม่มีการใช้งาน: " + gameId
+            );
+        }
+        s.touch(nowMs);
         return s;
     }
 
